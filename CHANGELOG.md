@@ -51,5 +51,12 @@ First version. Nothing has been published yet.
   (SVG and PNG) and the window icon.
 - `scripts/install-linux.sh`: per-user install without sudo (`--prefix`, `--uninstall`).
   An installed `mahku` finds PDFium in `<prefix>/lib/mahku-docs/`.
+- Identifiable builds: `mahku --version` prints the git commit and commit date the build
+  came from, with `-dirty` for uncommitted changes to tracked files (e.g.
+  `mahku 0.1.0 (a38949d 2026-12-10)`); the empty screen shows the same line. Builds
+  without git (a source tarball) print the plain version, and `MAHKU_BUILD_COMMIT` /
+  `MAHKU_BUILD_DATE` set the stamp for packagers. Re-running the install script upgrades
+  in place and prints the version it replaces and the version it installed; the README
+  has an Upgrading section.
 - `scripts/fetch-pdfium.sh`: downloads a pinned, checksum-verified PDFium build.
 - Third-party notices for PDFium, Rust crates and the bundled syntax definitions.

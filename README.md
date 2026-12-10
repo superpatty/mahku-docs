@@ -19,6 +19,7 @@ Runs on Linux, macOS and Windows. Developed and tested first on Ubuntu 26.04
 - [Features](#features)
 - [Folder sidebar](#folder-sidebar)
 - [Install](#install)
+- [Upgrading](#upgrading)
 - [Run](#run)
 - [Keyboard shortcuts](#keyboard-shortcuts)
 - [PDF support](#pdf-support)
@@ -160,6 +161,7 @@ xdg-mime default mahku-docs.desktop text/markdown application/pdf
 Other options: `--no-build` installs the existing `target/release/mahku`;
 `--uninstall` removes everything listed above (pass the same `--prefix`). Uninstalling
 leaves the [hot-exit data](#hot-exit) alone.
+Running the script again upgrades in place; see [Upgrading](#upgrading).
 
 The script supports Linux x86_64, the Linux platform with a pinned PDFium build.
 
@@ -187,6 +189,46 @@ cp vendor/pdfium/bin/pdfium.dll target/release/       # Windows
 ```
 
 Debug builds (`cargo run`) find `vendor/pdfium/` on their own.
+
+## Upgrading
+
+Update the checkout and run the install script again, with the same `--prefix` if you
+used one:
+
+```sh
+cd mahku-docs
+git pull
+scripts/install-linux.sh
+```
+
+It prints the version it replaces and the version it installed:
+
+```text
+Replacing: mahku 0.1.0 (a38949d 2026-12-10)
+Installed: mahku 0.1.0 (c44b77f 2026-12-11)
+```
+
+- **What is replaced.** Everything the script installs: the `mahku` binary, the PDFium
+  library with its license files (`lib/mahku-docs/`), the launcher, the icons and the
+  docs (`share/doc/mahku-docs/`). Files are overwritten in place; nothing needs to be
+  uninstalled first.
+- **What is kept.** The [hot-exit](#hot-exit) directory, `~/.local/state/mahku-docs/`,
+  with unsaved documents (`session.json`) and the remembered folder (`folder.json`). The
+  script never touches it.
+- **Restart the app.** A window that is already open keeps running the old build. Close
+  it and start Mahku Docs again to get the new one; unsaved work carries over through
+  hot exit.
+- **Which build is installed.** `mahku --version` prints the version, the git commit it
+  was built from and that commit's date (UTC). The empty screen shows the same line
+  under the app name. `-dirty` after the commit means the build had uncommitted changes
+  to tracked files. A build from a source tarball, without git, shows just the version
+  (`mahku 0.1.0`).
+- **Downgrading is not supported** across a change of the hot-exit file format.
+  `session.json` and `folder.json` carry a format number; an older build that finds a
+  number it does not know treats the file as unreadable. It renames the file with a
+  `.corrupt-<time>` suffix and shows a note saying where it went. The data is not
+  deleted, but the older build does not restore it, and going back to the newer build
+  does not pick it up again unless you rename the file back.
 
 ## Run
 
