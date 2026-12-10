@@ -9,6 +9,7 @@ pub mod app;
 pub mod cli;
 pub mod document;
 pub mod file_io;
+pub mod icon;
 pub mod markdown_doc;
 pub mod pdf_doc;
 pub mod pdf_engine;
@@ -67,6 +68,9 @@ pub fn window_settings(options: &Options) -> window::Settings {
         // Close requests reach `App::update`, which keeps unsaved work
         // (hot exit) or asks to save it.
         exit_on_close_request: false,
+        // Shown by X11 window managers, Windows and the like. GNOME on
+        // Wayland takes the icon from the desktop entry instead.
+        icon: icon::window_icon(),
         ..window::Settings::default()
     };
     set_platform_specific(&mut settings);
@@ -104,6 +108,7 @@ mod tests {
         assert_eq!(window.min_size, Some(MIN_WINDOW_SIZE));
 
         assert!(!window.exit_on_close_request, "close requests are guarded");
+        assert!(window.icon.is_some(), "the window has the app icon");
 
         // The task opens the hot-exit session; it is not run here.
         let (state, _task) = Program::boot(&app);

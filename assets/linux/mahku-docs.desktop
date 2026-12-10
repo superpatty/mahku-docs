@@ -1,0 +1,15 @@
+[Desktop Entry]
+Type=Application
+Version=1.5
+Name=Mahku Docs
+GenericName=Document Viewer
+Comment=Edit Markdown with a live preview and read PDFs
+Exec=mahku %f
+TryExec=mahku
+Icon=mahku-docs
+Terminal=false
+Categories=Office;Viewer;
+Keywords=markdown;md;pdf;document;viewer;editor;preview;
+MimeType=text/markdown;text/x-markdown;application/pdf;
+StartupNotify=true
+StartupWMClass=mahku-docs

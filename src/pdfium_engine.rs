@@ -9,9 +9,12 @@
 //! 1. the path in the `MAHKU_PDFIUM_LIB` environment variable (a library file
 //!    or a directory containing it);
 //! 2. the directory of the running executable;
-//! 3. in debug builds, `vendor/pdfium/` in the source tree, where
+//! 3. `lib/mahku-docs/` under the executable's prefix: for
+//!    `~/.local/bin/mahku`, that is `~/.local/lib/mahku-docs/`, where
+//!    `scripts/install-linux.sh` puts it;
+//! 4. in debug builds, `vendor/pdfium/` in the source tree, where
 //!    `scripts/fetch-pdfium.sh` puts it;
-//! 4. the system library search path.
+//! 5. the system library search path.
 //!
 //! If none loads, opening fails with [`PdfError::LibraryUnavailable`], which
 //! lists every location tried and why it failed. The library stays loaded for
@@ -46,7 +49,7 @@ use crate::platform::BoxFuture;
 pub const LIBRARY_ENV: &str = "MAHKU_PDFIUM_LIB";
 
 /// How to get PDFium, shown when it cannot be loaded.
-pub const FETCH_HINT: &str = "Mahku Docs needs the PDFium library to show PDFs. In a source checkout, run scripts/fetch-pdfium.sh; otherwise put the library next to the mahku executable or set MAHKU_PDFIUM_LIB to its path. See \"PDF support\" in README.md.";
+pub const FETCH_HINT: &str = "Mahku Docs needs the PDFium library to show PDFs. In a source checkout, run scripts/fetch-pdfium.sh; otherwise put the library next to the mahku executable or in lib/mahku-docs/ beside its bin/ directory, or set MAHKU_PDFIUM_LIB to its path. See \"PDF support\" in README.md.";
 
 /// The platform's file name for the PDFium library, such as `libpdfium.so`.
 #[must_use]
@@ -108,6 +111,11 @@ impl LibrarySearch {
         }
         if let Some(dir) = executable.and_then(Path::parent) {
             locations.push(LibraryLocation::Path(dir.join(&name)));
+            // An installed layout: <prefix>/bin/mahku, <prefix>/lib/mahku-docs/.
+            if let Some(prefix) = dir.parent() {
+                let lib_dir = prefix.join("lib").join(crate::APP_ID);
+                locations.push(LibraryLocation::Path(lib_dir.join(&name)));
+            }
         }
         if let Some(dir) = dev_dir {
             // The release archives keep the DLL in bin/ and shared objects in lib/.
@@ -437,6 +445,7 @@ mod tests {
             [
                 LibraryLocation::Path("/opt/pdfium/libpdfium.so".into()),
                 LibraryLocation::Path(Path::new("/usr/local/bin").join(&name)),
+                LibraryLocation::Path(Path::new("/usr/local/lib/mahku-docs").join(&name)),
                 LibraryLocation::Path(
                     Path::new("/src/mahku/vendor/pdfium")
                         .join(sub_dir)
@@ -453,6 +462,15 @@ mod tests {
         assert_eq!(search.locations(), [LibraryLocation::System]);
         let search = LibrarySearch::from_parts(None, Some(Path::new("/")), None);
         assert_eq!(search.locations(), [LibraryLocation::System]);
+        // An executable in the root directory has no prefix to look under.
+        let search = LibrarySearch::from_parts(None, Some(Path::new("/mahku")), None);
+        assert_eq!(
+            search.locations(),
+            [
+                LibraryLocation::Path(Path::new("/").join(library_file_name())),
+                LibraryLocation::System
+            ]
+        );
     }
 
     #[test]
