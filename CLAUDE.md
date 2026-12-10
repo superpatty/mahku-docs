@@ -60,13 +60,20 @@ This protocol applies when ending a Beads implementation workflow. It is subordi
 
 ## Build & Test
 
-_Add your build and test commands here_
+All gates must pass before an issue is closed.
 
 ```bash
-# Example:
-# npm install
-# npm test
+scripts/fetch-pdfium.sh                    # once; PDF tests need the real libpdfium
+cargo fmt --check
+cargo clippy --all-targets -- -D warnings
+cargo test                                 # headless (tiny-skia), no display needed
+scripts/coverage.sh                        # >= 95% lines; only src/main.rs is excluded
+cargo build --release
+scripts/install-linux.sh --prefix "$(mktemp -d)"   # test installs against a temp prefix, not ~/.local
 ```
+
+Run the binary with `MAHKU_STATE_DIR` set to a temp dir when testing, so the
+user's real hot-exit session is not touched.
 
 ## Architecture Overview
 
