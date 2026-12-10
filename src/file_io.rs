@@ -24,6 +24,8 @@ pub enum FileError {
     PermissionDenied,
     /// The file is not valid UTF-8 text.
     InvalidUtf8,
+    /// The path is a folder, not a file.
+    IsFolder,
     /// Any other I/O error, with the operating system's description.
     Io(String),
 }
@@ -34,6 +36,7 @@ impl fmt::Display for FileError {
             Self::NotFound => f.write_str("file not found"),
             Self::PermissionDenied => f.write_str("permission denied"),
             Self::InvalidUtf8 => f.write_str("the file is not valid UTF-8 text"),
+            Self::IsFolder => f.write_str("this is a folder, not a file"),
             Self::Io(message) => f.write_str(message),
         }
     }
@@ -58,7 +61,7 @@ impl From<io::Error> for FileError {
 ///
 /// Returns [`FileError`] if the file cannot be read or is not valid UTF-8.
 pub fn read_text(path: &Path) -> Result<String, FileError> {
-    let bytes = fs::read(path)?;
+    let bytes = fs::read(path).map_err(|error| io_error(path, error))?;
     String::from_utf8(bytes).map_err(|_| FileError::InvalidUtf8)
 }
 
@@ -68,8 +71,19 @@ pub fn read_text(path: &Path) -> Result<String, FileError> {
 ///
 /// Returns [`FileError`] if the file cannot be written.
 pub fn write_text(path: &Path, text: &str) -> Result<(), FileError> {
-    fs::write(path, text.as_bytes())?;
-    Ok(())
+    fs::write(path, text.as_bytes()).map_err(|error| io_error(path, error))
+}
+
+/// The [`FileError`] for `error`, which happened on `path`. A folder is
+/// reported as such: the operating systems disagree (Linux and macOS say "is
+/// a directory", Windows says "access is denied"), and "permission denied"
+/// would send the user looking in the wrong place.
+fn io_error(path: &Path, error: io::Error) -> FileError {
+    if path.is_dir() {
+        FileError::IsFolder
+    } else {
+        error.into()
+    }
 }
 
 /// A task that reads `path` and reports the result to `on_done`.
@@ -158,9 +172,9 @@ mod tests {
     #[test]
     fn reading_a_directory_is_an_error() {
         let dir = tempfile::tempdir().unwrap();
-        let error = read_text(dir.path()).unwrap_err();
-        assert!(matches!(error, FileError::Io(_)), "{error:?}");
-        assert_ne!(error.to_string(), "");
+        assert_eq!(read_text(dir.path()), Err(FileError::IsFolder));
+        assert_eq!(write_text(dir.path(), "x"), Err(FileError::IsFolder));
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 
     #[cfg(unix)]
@@ -199,6 +213,10 @@ mod tests {
         assert_eq!(
             FileError::InvalidUtf8.to_string(),
             "the file is not valid UTF-8 text"
+        );
+        assert_eq!(
+            FileError::IsFolder.to_string(),
+            "this is a folder, not a file"
         );
         assert_eq!(FileError::Io("disk full".into()).to_string(), "disk full");
     }
