@@ -145,6 +145,8 @@ iced_widget v0.14.2 | MIT
 iced_winit v0.14.1 | MIT
 image v0.25.10 | MIT OR Apache-2.0
 indexmap v2.14.2 | Apache-2.0 OR MIT
+inotify-sys v0.1.8 | ISC
+inotify v0.11.5 | ISC
 is-docker v0.2.0 | MIT
 is-wsl v0.4.0 | MIT
 itertools v0.15.0 | MIT OR Apache-2.0
@@ -157,6 +159,8 @@ jni v0.22.4 | MIT OR Apache-2.0
 js-sys v0.3.107 | MIT OR Apache-2.0
 kamadak-exif v0.6.2 | BSD-2-Clause
 khronos-egl v6.0.0 | MIT/Apache-2.0
+kqueue-sys v1.1.2 | MIT
+kqueue v1.2.1 | MIT
 kurbo v0.10.4 | MIT OR Apache-2.0
 libc v0.2.191 | MIT OR Apache-2.0
 libloading v0.8.9 | ISC
@@ -178,6 +182,7 @@ memmap2 v0.9.12 | MIT OR Apache-2.0
 memoffset v0.9.1 | MIT
 metal v0.32.0 | MIT OR Apache-2.0
 miniz_oxide v0.9.1 | MIT OR Zlib OR Apache-2.0
+mio v1.2.5 | MIT
 moxcms v0.8.1 | BSD-3-Clause OR Apache-2.0
 mundy v0.2.3 | Apache-2.0
 mutate_once v0.1.2 | BSD-2-Clause
@@ -185,6 +190,8 @@ naga v27.0.3 | MIT OR Apache-2.0
 ndk-context v0.1.1 | MIT OR Apache-2.0
 ndk-sys v0.6.0+11769913 | MIT OR Apache-2.0
 ndk v0.9.0 | MIT OR Apache-2.0
+notify-types v2.3.1 | MIT OR Apache-2.0
+notify v9.0.0 | CC0-1.0
 num-conv v0.2.2 | MIT OR Apache-2.0
 num_enum_derive v0.7.6 (proc-macro) | BSD-3-Clause OR MIT OR Apache-2.0
 num_enum v0.7.6 | BSD-3-Clause OR MIT OR Apache-2.0
@@ -196,6 +203,7 @@ objc2-core-data v0.3.2 | Zlib OR Apache-2.0 OR MIT
 objc2-core-foundation v0.3.2 | Zlib OR Apache-2.0 OR MIT
 objc2-core-graphics v0.3.2 | Zlib OR Apache-2.0 OR MIT
 objc2-core-image v0.3.2 | Zlib OR Apache-2.0 OR MIT
+objc2-core-services v0.3.2 | Zlib OR Apache-2.0 OR MIT
 objc2-core-text v0.3.2 | Zlib OR Apache-2.0 OR MIT
 objc2-core-video v0.3.2 | Zlib OR Apache-2.0 OR MIT
 objc2-encode v4.1.0 | MIT
@@ -326,6 +334,7 @@ utf16string v0.2.0 | MIT OR Apache-2.0
 uuid v1.26.1 | Apache-2.0 OR MIT
 vecmath v1.0.0 | MIT
 walkdir v2.5.1 | Unlicense/MIT
+wasi v0.11.1+wasi-snapshot-preview1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT
 wasm-bindgen-futures v0.4.80 | MIT OR Apache-2.0
 wasm-bindgen-macro-support v0.2.130 | MIT OR Apache-2.0
 wasm-bindgen-macro v0.2.130 (proc-macro) | MIT OR Apache-2.0
@@ -393,6 +402,7 @@ x11rb v0.13.2 | MIT OR Apache-2.0
 xcursor v0.3.12 | MIT
 xkbcommon-dl v0.4.2 | MIT
 xkeysym v0.2.1 | MIT OR Apache-2.0 OR Zlib
+xxhash-rust v0.8.21 | BSL-1.0
 yaml-rust v0.4.5 | MIT/Apache-2.0
 yazi v0.2.2 | Apache-2.0 OR MIT
 zbus_macros v5.19.0 (proc-macro) | MIT

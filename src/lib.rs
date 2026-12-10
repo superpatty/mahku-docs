@@ -9,6 +9,7 @@ pub mod app;
 pub mod cli;
 pub mod document;
 pub mod file_io;
+pub mod folder;
 pub mod icon;
 pub mod markdown_doc;
 pub mod pdf_doc;
@@ -19,8 +20,11 @@ pub mod platform;
 pub mod preview;
 pub mod session;
 pub mod shortcuts;
+pub mod sidebar;
 pub mod view;
+pub mod watcher;
 pub mod window_mode;
+pub mod workspace;
 
 #[cfg(test)]
 mod test_support;

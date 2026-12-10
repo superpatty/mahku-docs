@@ -3,7 +3,9 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use iced::Task;
 use iced::window::{self, Mode};
@@ -17,6 +19,7 @@ use crate::document::DocId;
 use crate::pdf_engine::{PageSize, PdfEngine, PdfError, RenderRequest, RenderTicket, RgbaPage};
 use crate::pdfium_engine::{LIBRARY_ENV, PdfiumEngine};
 use crate::platform::{BoxFuture, Platform};
+use crate::watcher::{RawEvent, WatchBackend, WatchGuard};
 
 /// A pretend window that answers the runtime's window queries.
 pub struct FakeWindow {
@@ -93,6 +96,7 @@ pub fn drive(task: Task<Message>, window: Option<&FakeWindow>) -> TaskRun {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Request {
     PickOpen,
+    PickFolder,
     PickSave {
         file_name: String,
         directory: Option<PathBuf>,
@@ -105,6 +109,7 @@ pub enum Request {
 pub struct FakePlatform {
     requests: Mutex<Vec<Request>>,
     open_answer: Mutex<Option<PathBuf>>,
+    folder_answer: Mutex<Option<PathBuf>>,
     save_answer: Mutex<Option<PathBuf>>,
     link_error: Mutex<Option<String>>,
 }
@@ -116,6 +121,10 @@ impl FakePlatform {
 
     pub fn answer_open(&self, path: Option<&Path>) {
         *self.open_answer.lock().unwrap() = path.map(Path::to_owned);
+    }
+
+    pub fn answer_folder(&self, path: Option<&Path>) {
+        *self.folder_answer.lock().unwrap() = path.map(Path::to_owned);
     }
 
     pub fn answer_save(&self, path: Option<&Path>) {
@@ -135,6 +144,12 @@ impl Platform for FakePlatform {
     fn pick_file_to_open(&self) -> BoxFuture<Option<PathBuf>> {
         self.record(Request::PickOpen);
         let answer = self.open_answer.lock().unwrap().clone();
+        Box::pin(async move { answer })
+    }
+
+    fn pick_folder(&self) -> BoxFuture<Option<PathBuf>> {
+        self.record(Request::PickFolder);
+        let answer = self.folder_answer.lock().unwrap().clone();
         Box::pin(async move { answer })
     }
 
@@ -269,6 +284,101 @@ impl PdfEngine for FakeEngine {
     }
 }
 
+/// A fake folder watcher: records the directories it is asked to watch and
+/// emits events when told to.
+#[derive(Debug, Default)]
+pub struct FakeWatcher {
+    watched: Mutex<Vec<Vec<PathBuf>>>,
+    sender: Mutex<Option<mpsc::Sender<RawEvent>>>,
+    failure: Mutex<Option<String>>,
+    live: Arc<AtomicUsize>,
+}
+
+/// Counts a running fake watch until dropped.
+struct FakeGuard(Arc<AtomicUsize>);
+
+impl Drop for FakeGuard {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Polls `done` every few milliseconds for up to five seconds.
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let end = Instant::now() + Duration::from_secs(5);
+    while !done() {
+        assert!(Instant::now() < end, "timed out waiting until {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+impl FakeWatcher {
+    /// Every set of directories watched so far, in order.
+    pub fn watched(&self) -> Vec<Vec<PathBuf>> {
+        self.watched.lock().unwrap().clone()
+    }
+
+    /// Makes the next watches fail with `message`.
+    pub fn fail_with(&self, message: &str) {
+        *self.failure.lock().unwrap() = Some(message.to_owned());
+    }
+
+    /// Sends `event` to the latest watch.
+    pub fn emit(&self, event: RawEvent) {
+        let sender = self.sender.lock().unwrap();
+        sender.as_ref().expect("watching").send(event).unwrap();
+    }
+
+    /// Drops the latest watch's sender, as if the backend stopped.
+    pub fn disconnect(&self) {
+        *self.sender.lock().unwrap() = None;
+    }
+
+    /// Waits until `count` watches have started.
+    pub fn wait_until_watching(&self, count: usize) {
+        wait_for("watching", || self.watched.lock().unwrap().len() >= count);
+    }
+
+    /// Waits until no watch is running.
+    pub fn wait_until_released(&self) {
+        wait_for("released", || self.live.load(Ordering::SeqCst) == 0);
+    }
+}
+
+impl WatchBackend for FakeWatcher {
+    fn watch(
+        &self,
+        dirs: &[PathBuf],
+        events: mpsc::Sender<RawEvent>,
+    ) -> Result<WatchGuard, String> {
+        if let Some(message) = self.failure.lock().unwrap().clone() {
+            return Err(message);
+        }
+        self.live.fetch_add(1, Ordering::SeqCst);
+        *self.sender.lock().unwrap() = Some(events);
+        self.watched.lock().unwrap().push(dirs.to_vec());
+        Ok(Box::new(FakeGuard(self.live.clone())))
+    }
+}
+
+/// The next item of `stream`, waiting up to `timeout`; `None` if the stream
+/// ended or nothing came.
+pub fn next_within<T>(
+    stream: &mut iced::futures::channel::mpsc::Receiver<T>,
+    timeout: Duration,
+) -> Option<T> {
+    use iced::futures::channel::mpsc::TryRecvError;
+    let end = Instant::now() + timeout;
+    loop {
+        match stream.try_recv() {
+            Ok(item) => return Some(item),
+            Err(TryRecvError::Closed) => return None,
+            Err(TryRecvError::Empty) if Instant::now() >= end => return None,
+            Err(TryRecvError::Empty) => std::thread::sleep(Duration::from_millis(5)),
+        }
+    }
+}
+
 /// A PDF from `tests/fixtures`.
 pub fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -318,6 +428,7 @@ pub fn app_with_engine<E: PdfEngine + 'static>(
 ) -> (App, Arc<FakePlatform>, Arc<E>) {
     let platform = Arc::new(FakePlatform::default());
     let (mut app, task) = App::with_services(options, platform.clone(), engine.clone(), None);
+    app.set_watcher(Arc::new(FakeWatcher::default()));
     settle(&mut app, task);
     (app, platform, engine)
 }
@@ -332,6 +443,7 @@ pub fn app_with_state(options: &Options, dir: &Path) -> (App, Arc<FakePlatform>)
         Arc::new(FakeEngine::default()),
         Some(dir.to_owned()),
     );
+    app.set_watcher(Arc::new(FakeWatcher::default()));
     settle(&mut app, task);
     (app, platform)
 }

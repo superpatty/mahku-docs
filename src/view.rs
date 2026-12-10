@@ -12,6 +12,9 @@
 //! - PDF: the page viewer ([`pdf_view`](crate::pdf_view)), or a loading or
 //!   error view;
 //! - unsupported files: a placeholder naming the document.
+//!
+//! With a folder open, the sidebar ([`sidebar`]) sits left of
+//! the body, under the toolbar and the bars, unless it is collapsed.
 
 use iced::widget::{
     Column, Row, button, column, container, markdown, pane_grid, row, scrollable, space, text,
@@ -23,6 +26,7 @@ use crate::app::{App, Message, Pane, PendingAction, Screen, ViewMode};
 use crate::document::Document;
 use crate::markdown_doc::MarkdownDoc;
 use crate::session::{Conflict, StoredDoc};
+use crate::sidebar::{self, OPEN_FOLDER, SIDEBAR};
 use crate::{pdf_view, preview, shortcuts};
 
 /// The headline of the empty screen, shown when no document is open.
@@ -38,11 +42,14 @@ pub const OPEN: &str = "Open";
 pub const CLOSE: &str = "Close";
 
 /// Text shown in the empty state to explain how to open a file.
-pub const OPEN_HINT: &str =
-    "Press Ctrl+N for a new Markdown document or Ctrl+O to open a file, or from the command line:";
+pub const OPEN_HINT: &str = "Press Ctrl+N for a new Markdown document, Ctrl+O to open a file or \
+     Ctrl+Shift+O to open a folder, or from the command line:";
 
 /// Example command shown under [`OPEN_HINT`].
 pub const OPEN_EXAMPLE: &str = "mahku path/to/notes.md";
+
+/// Shown on the empty screen while a folder is open.
+pub const PICK_FROM_SIDEBAR: &str = "Or pick a document in the sidebar.";
 
 /// Keyboard help shown on the empty and placeholder screens.
 pub const KEYS_HINT: &str = "F11 toggles fullscreen. Esc leaves fullscreen.";
@@ -97,6 +104,12 @@ pub const NO_STATE_DIR: &str = "Unsaved work is not kept when closing: no state 
 /// Start of the error shown when the hot-exit session cannot be written.
 pub const KEEP_FAILED: &str = "Could not keep unsaved changes for the next start";
 
+/// Below this window width (logical pixels) the toolbar wraps.
+pub const COMPACT_TOOLBAR_WIDTH: f32 = 960.0;
+
+/// Start of the error shown when the remembered sidebar cannot be written.
+pub const REMEMBER_FAILED: &str = "Could not remember the open folder for the next start";
+
 /// Renders the whole window.
 #[must_use]
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -119,10 +132,31 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     let body = match app.screen() {
-        Screen::Empty => centered(empty_state()),
+        Screen::Empty => centered(empty_state(app.folder().is_some())),
         Screen::Markdown(doc) => markdown_body(app, doc),
         Screen::Pdf(doc) => pdf_view::body(doc),
         Screen::Other(document) => centered(placeholder(document)),
+    };
+
+    let body = match app.folder() {
+        Some(folder) if !app.sidebar_collapsed() => {
+            let current = app
+                .document_path()
+                .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
+            row![
+                sidebar::panel(
+                    folder,
+                    app.sidebar_width(),
+                    current.as_deref(),
+                    app.watch_error()
+                ),
+                sidebar::handle(),
+                body,
+            ]
+            .height(Fill)
+            .into()
+        }
+        _ => body,
     };
 
     page.push(body).into()
@@ -165,25 +199,55 @@ pub fn parked_text(parked: &StoredDoc) -> String {
 
 fn toolbar(app: &App) -> Element<'_, Message> {
     let has_document = !matches!(app.screen(), Screen::Empty);
-    let bar = row![
-        button(NEW).on_press(Message::New),
-        button(OPEN).on_press(Message::Open),
-        button(CLOSE).on_press_maybe(has_document.then_some(Message::CloseDocument)),
-    ]
-    .spacing(6)
-    .align_y(Center);
+    let mut bar = Row::new().spacing(6).align_y(Center);
+    if app.folder().is_some() {
+        // Primary while the sidebar shows; the way back when collapsed.
+        let style = if app.sidebar_collapsed() {
+            button::secondary
+        } else {
+            button::primary
+        };
+        bar = bar.push(
+            button(SIDEBAR)
+                .style(style)
+                .on_press(Message::ToggleSidebar),
+        );
+    }
+    let bar = bar
+        .push(button(NEW).on_press(Message::New))
+        .push(button(OPEN).on_press(Message::Open))
+        .push(button(OPEN_FOLDER).on_press(Message::OpenFolder))
+        .push(button(CLOSE).on_press_maybe(has_document.then_some(Message::CloseDocument)));
+
+    // In a narrow window the toolbar wraps onto more lines instead of
+    // pushing buttons out of sight; the gaps are then fixed, not flexible.
+    let compact = app.window_width() < COMPACT_TOOLBAR_WIDTH;
 
     // PDFs are read-only: no Save buttons at all.
     let bar = if let Screen::Pdf(doc) = app.screen() {
-        pdf_view::toolbar_controls(bar, doc)
+        pdf_view::toolbar_controls(bar, doc, compact)
     } else {
-        markdown_controls(app, bar)
+        markdown_controls(app, bar, compact)
     };
 
-    container(bar).padding([6, 8]).width(Fill).into()
+    if compact {
+        container(bar.wrap()).padding([6, 8]).width(Fill).into()
+    } else {
+        container(bar).padding([6, 8]).width(Fill).into()
+    }
 }
 
-fn markdown_controls<'a>(app: &'a App, bar: Row<'a, Message>) -> Row<'a, Message> {
+/// A gap in the toolbar: flexible, or fixed in a `compact` (wrapping)
+/// toolbar.
+pub(crate) fn gap<'a>(compact: bool) -> Element<'a, Message> {
+    if compact {
+        space().width(12).into()
+    } else {
+        space::horizontal().into()
+    }
+}
+
+fn markdown_controls<'a>(app: &'a App, bar: Row<'a, Message>, compact: bool) -> Row<'a, Message> {
     let doc = app.markdown();
     let can_save = doc.is_some();
 
@@ -192,12 +256,12 @@ fn markdown_controls<'a>(app: &'a App, bar: Row<'a, Message>) -> Row<'a, Message
         .push(button("Save As").on_press_maybe(can_save.then_some(Message::SaveAs)));
 
     if let Some(doc) = doc {
-        bar = bar.push(space::horizontal());
+        bar = bar.push(gap(compact));
         bar = bar.push(text(doc.display_name()).font(Font::MONOSPACE));
         if doc.is_dirty() {
             bar = bar.push(text(MODIFIED).style(text::warning));
         }
-        bar = bar.push(space::horizontal());
+        bar = bar.push(gap(compact));
         for mode in ViewMode::ALL {
             let style = if mode == app.view_mode() {
                 button::primary
@@ -217,8 +281,8 @@ fn markdown_controls<'a>(app: &'a App, bar: Row<'a, Message>) -> Row<'a, Message
 fn prompt<'a>(app: &'a App, action: &PendingAction) -> Element<'a, Message> {
     container(
         row![
-            text(prompt_text(app, action)),
-            space::horizontal(),
+            // Fill: long text wraps instead of pushing the buttons out.
+            text(prompt_text(app, action)).width(Fill),
             button(SAVE_CHANGES).on_press(Message::SaveAndContinue),
             button(DISCARD_CHANGES)
                 .style(button::danger)
@@ -297,8 +361,7 @@ fn notice_bar(notice: &str) -> Element<'_, Message> {
 fn error_banner(error: &str) -> Element<'_, Message> {
     container(
         row![
-            text(error),
-            space::horizontal(),
+            text(error).width(Fill),
             button(DISMISS)
                 .style(button::secondary)
                 .on_press(Message::DismissError),
@@ -357,8 +420,8 @@ fn preview_pane(doc: &MarkdownDoc) -> Element<'_, Message> {
         .into()
 }
 
-fn empty_state<'a>() -> Column<'a, Message> {
-    column![
+fn empty_state<'a>(folder_open: bool) -> Column<'a, Message> {
+    let mut content = column![
         text(crate::APP_NAME).size(14).style(text::secondary),
         text(NO_DOCUMENT).size(28),
         row![
@@ -368,14 +431,21 @@ fn empty_state<'a>() -> Column<'a, Message> {
             button(text(OPEN).size(18))
                 .padding([8, 20])
                 .on_press(Message::Open),
+            button(text(OPEN_FOLDER).size(18))
+                .padding([8, 20])
+                .on_press(Message::OpenFolder),
         ]
         .spacing(12),
-        space().height(4),
-        text(OPEN_HINT).style(text::secondary),
-        text(OPEN_EXAMPLE).font(Font::MONOSPACE),
-    ]
-    .spacing(12)
-    .align_x(Center)
+    ];
+    if folder_open {
+        content = content.push(text(PICK_FROM_SIDEBAR).style(text::secondary));
+    }
+    content
+        .push(space().height(4))
+        .push(text(OPEN_HINT).style(text::secondary).align_x(Center))
+        .push(text(OPEN_EXAMPLE).font(Font::MONOSPACE))
+        .spacing(12)
+        .align_x(Center)
 }
 
 fn placeholder(document: &Document) -> Column<'_, Message> {
@@ -388,6 +458,15 @@ fn placeholder(document: &Document) -> Column<'_, Message> {
     .spacing(12)
     .align_x(Center)
 }
+
+/// A short document that shows off the preview, for the README
+/// screenshot.
+#[cfg(test)]
+pub(crate) const SAMPLE: &str = "# Field notes\n\nMahku Docs shows **Markdown** with a *live* preview.\n\n\
+    ## To do\n\n- [x] Draft the outline\n- [ ] Add ~~old~~ new figures\n\n\
+    | Site | Samples |\n|------|--------:|\n| North | 12 |\n| South | 9 |\n\n\
+    ```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n\
+    > Saved byte for byte. See [the docs](https://example.org).\n";
 
 #[cfg(test)]
 mod tests {
@@ -465,8 +544,12 @@ mod tests {
     fn the_empty_screen_has_its_own_new_and_open_buttons() {
         assert_eq!(NO_DOCUMENT, "No document is currently loaded");
         // The body alone, without the toolbar's buttons of the same name.
-        for (label, message) in [(NEW, Message::New), (OPEN, Message::Open)] {
-            let mut ui = simulator(empty_state());
+        for (label, message) in [
+            (NEW, Message::New),
+            (OPEN, Message::Open),
+            (OPEN_FOLDER, Message::OpenFolder),
+        ] {
+            let mut ui = simulator(empty_state(false));
             assert!(ui.find(NO_DOCUMENT).is_ok());
             let _ = ui.click(label).unwrap_or_else(|_| panic!("no {label:?}"));
             assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![message]);
@@ -791,14 +874,6 @@ mod tests {
         drop(ui);
         assert_eq!(click(&second, HIDE), vec![Message::DismissNotice]);
     }
-
-    /// A short document that shows off the preview, for the README
-    /// screenshot.
-    const SAMPLE: &str = "# Field notes\n\nMahku Docs shows **Markdown** with a *live* preview.\n\n\
-        ## To do\n\n- [x] Draft the outline\n- [ ] Add ~~old~~ new figures\n\n\
-        | Site | Samples |\n|------|--------:|\n| North | 12 |\n| South | 9 |\n\n\
-        ```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n\
-        > Saved byte for byte. See [the docs](https://example.org).\n";
 
     /// `MAHKU_SNAPSHOT_DIR=dir cargo test snapshot_of_the_markdown` writes
     /// `dir/markdown-tiny-skia.png`, the README's Markdown screenshot.

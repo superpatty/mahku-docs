@@ -15,7 +15,7 @@ use crate::app::Message;
 use crate::pdf_doc::{PAGE_GAP, PdfDoc, PdfStatus, Zoom};
 use crate::pdf_engine::PdfError;
 use crate::pdfium_engine::FETCH_HINT;
-use crate::view::centered;
+use crate::view::{centered, gap};
 
 /// The widget id of the scrollable page view.
 pub const PDF_SCROLL_ID: &str = "pdf-pages";
@@ -49,13 +49,18 @@ pub const FIT_WIDTH: &str = "Fit width";
 
 /// Adds the PDF controls to the toolbar: the document name, then page
 /// navigation and zoom once the document is open.
-pub fn toolbar_controls<'a>(mut bar: Row<'a, Message>, doc: &'a PdfDoc) -> Row<'a, Message> {
+/// In a `compact` toolbar the gaps are fixed instead of flexible.
+pub fn toolbar_controls<'a>(
+    mut bar: Row<'a, Message>,
+    doc: &'a PdfDoc,
+    compact: bool,
+) -> Row<'a, Message> {
     let fitted = matches!(doc.zoom(), Zoom::FitWidth);
 
     bar = bar
-        .push(space::horizontal())
+        .push(gap(compact))
         .push(text(doc.display_name()).font(Font::MONOSPACE))
-        .push(space::horizontal());
+        .push(gap(compact));
     if *doc.status() == PdfStatus::Ready && doc.page_count() > 0 {
         bar = bar
             .push(button(PREVIOUS_PAGE).on_press(Message::PreviousPage))

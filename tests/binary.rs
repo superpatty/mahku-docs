@@ -15,7 +15,8 @@ fn help_prints_usage_and_succeeds() {
     let output = mahku(&["--help"]);
     assert!(output.status.success());
     let stdout = String::from_utf8(output.stdout).unwrap();
-    assert!(stdout.contains("Usage: mahku [OPTIONS] [FILE]"));
+    assert!(stdout.contains("Usage: mahku [OPTIONS] [PATH]"));
+    assert!(stdout.contains("Ctrl+Shift+O"));
     assert!(stdout.contains("--fullscreen"));
 }
 

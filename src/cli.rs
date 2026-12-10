@@ -1,7 +1,9 @@
 //! Command-line parsing for the `mahku` binary.
 //!
 //! The parser is hand-rolled: the interface is small (one optional path and a
-//! few flags), and keeping it dependency-free keeps it easy to test.
+//! few flags), and keeping it dependency-free keeps it easy to test. Whether
+//! the path is a document or a folder is decided when the app starts
+//! ([`App::with_services`](crate::app::App::with_services)).
 
 use std::ffi::OsString;
 use std::fmt;
@@ -15,7 +17,8 @@ pub const BIN_NAME: &str = "mahku";
 pub struct Options {
     /// Start in fullscreen mode instead of windowed.
     pub fullscreen: bool,
-    /// The document to open, if one was given.
+    /// The document to open, or the folder to show in the sidebar, if one
+    /// was given.
     pub file: Option<PathBuf>,
 }
 
@@ -110,10 +113,11 @@ pub fn help() -> String {
 {name} {version}
 {description}
 
-Usage: {bin} [OPTIONS] [FILE]
+Usage: {bin} [OPTIONS] [PATH]
 
 Arguments:
-  [FILE]  Markdown (.md) or PDF (.pdf) document to open
+  [PATH]  Markdown (.md) or PDF (.pdf) document to open, or a folder to show
+          in the sidebar
 
 Options:
   -f, --fullscreen  Start in fullscreen mode
@@ -122,6 +126,9 @@ Options:
 
 Keys (Cmd instead of Ctrl on macOS):
   Ctrl+N, Ctrl+O        New Markdown document, open a file
+  Ctrl+Shift+O          Open a folder in the sidebar
+  Ctrl+B                Collapse or restore the sidebar
+  F5                    Read the folder in the sidebar again
   Ctrl+S, Ctrl+Shift+S  Save, save as
   Ctrl+W                Close the document (the window stays open)
   Ctrl+E                Cycle view: split, editor, preview
@@ -278,7 +285,11 @@ mod tests {
     fn help_and_version_text() {
         let help = help();
         assert!(help.starts_with(&format!("Mahku Docs {}", env!("CARGO_PKG_VERSION"))));
-        assert!(help.contains("Usage: mahku [OPTIONS] [FILE]"));
+        assert!(help.contains("Usage: mahku [OPTIONS] [PATH]"));
+        assert!(help.contains("a folder to show"));
+        assert!(help.contains("Ctrl+Shift+O          Open a folder"));
+        assert!(help.contains("Ctrl+B                Collapse or restore the sidebar"));
+        assert!(help.contains("F5"));
         assert!(help.contains("--fullscreen"));
         assert!(help.contains("F11"));
         assert!(help.contains("Ctrl+Shift+S"));

@@ -18,6 +18,9 @@ path = "src/main.rs"
 
 [dependencies]
 iced = { version = "0.14", features = ["markdown", "highlighter", "image-without-codecs"] }
+# Watches the folder in the sidebar (inotify, FSEvents, ReadDirectoryChangesW).
+# CC0-1.0; its dependency tree is permissive (see THIRD-PARTY-NOTICES.md).
+notify = "9"
 open = "5"
 # PDFium is loaded at runtime; keep `pdfium_8179` in step with PDFIUM_TAG in
 # scripts/fetch-pdfium.sh.

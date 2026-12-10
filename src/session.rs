@@ -13,7 +13,11 @@
 //!   session.json          the stored buffer, mode 0600; written atomically
 //!   session.json.tmp      a write in progress (renamed over session.json)
 //!   session.json.corrupt-<time>   unreadable data, moved aside at startup
+//!   folder.json           the remembered sidebar, mode 0600; written atomically
 //! ```
+//!
+//! The remembered sidebar (open folder, expanded subfolders) is kept next to
+//! it in `folder.json`; see [`workspace`].
 //!
 //! `session.json` holds the document's text exactly (JSON strings keep line
 //! endings, a byte-order mark and the final newline), its path (absolute;
@@ -48,6 +52,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::app::ViewMode;
 use crate::file_io::{self, FileError};
+use crate::workspace::{self, SidebarLoad};
 
 /// Environment variable that overrides the state directory, e.g. to point
 /// tests or a trial run at a temporary directory.
@@ -243,13 +248,13 @@ fn view_mode_from(name: &str) -> ViewMode {
     clippy::unnecessary_wraps,
     reason = "same signature as the non-Unix version, which can fail"
 )]
-fn path_bytes(path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn path_bytes(path: &Path) -> Option<Vec<u8>> {
     use std::os::unix::ffi::OsStrExt;
     Some(path.as_os_str().as_bytes().to_vec())
 }
 
 #[cfg(not(unix))]
-fn path_bytes(_path: &Path) -> Option<Vec<u8>> {
+pub(crate) fn path_bytes(_path: &Path) -> Option<Vec<u8>> {
     // Windows paths that are not valid Unicode are stored as untitled: the
     // text is kept, the file association is not.
     None
@@ -260,13 +265,13 @@ fn path_bytes(_path: &Path) -> Option<Vec<u8>> {
     clippy::unnecessary_wraps,
     reason = "same signature as the non-Unix version, which can fail"
 )]
-fn path_from_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
+pub(crate) fn path_from_bytes(bytes: Vec<u8>) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStringExt;
     Some(OsString::from_vec(bytes).into())
 }
 
 #[cfg(not(unix))]
-fn path_from_bytes(_bytes: Vec<u8>) -> Option<PathBuf> {
+pub(crate) fn path_from_bytes(_bytes: Vec<u8>) -> Option<PathBuf> {
     None
 }
 
@@ -328,7 +333,7 @@ fn decode(bytes: &[u8]) -> Result<StoredDoc, String> {
 
 /// Creates `dir` (and its parents) if needed; on Unix new directories get
 /// mode 0700. An existing directory keeps its permissions.
-fn ensure_dir(dir: &Path) -> io::Result<()> {
+pub(crate) fn ensure_dir(dir: &Path) -> io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -354,7 +359,7 @@ fn private_file() -> fs::OpenOptions {
 /// Writes `bytes` to `dir/name` atomically: to a temporary file first, flushed
 /// to disk, then renamed over the target. A crash leaves either the old or the
 /// new file, never a partial one.
-fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> io::Result<()> {
     let temp = dir.join(format!("{name}.tmp"));
     let mut file = private_file().truncate(true).open(&temp)?;
     file.write_all(bytes)?;
@@ -378,7 +383,7 @@ fn sync_dir(dir: &Path) {
 
 /// Moves a bad session file aside (next to it, with a `.corrupt-<time>`
 /// suffix) so it is kept for inspection but no longer loaded.
-fn move_aside(file: &Path) -> io::Result<PathBuf> {
+pub(crate) fn move_aside(file: &Path) -> io::Result<PathBuf> {
     let seconds = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_secs());
@@ -568,11 +573,13 @@ pub enum Startup {
         /// Whether the stored buffer belongs to the file given on the
         /// command line.
         for_file: bool,
+        /// The remembered sidebar ([`workspace`]).
+        sidebar: Box<SidebarLoad>,
     },
 }
 
 /// Opens the session in `dir`: takes the lock, loads the stored buffer and
-/// checks it against its file. `file` is the Markdown file from the command
+/// checks it against its file, and loads the remembered sidebar. `file` is the Markdown file from the command
 /// line, if any, to tell whether the buffer belongs to it.
 ///
 /// Unusable data is moved aside and reported in the notice. If it cannot be
@@ -615,7 +622,9 @@ pub fn startup(dir: &Path, file: Option<&Path>) -> Startup {
             .is_some_and(|path| same_file(path, file)),
         _ => false,
     };
+    let sidebar = Box::new(workspace::load(&store));
     Startup::Ready {
+        sidebar,
         store,
         notice,
         stored: stored.map(Restorable::check),
@@ -743,6 +752,12 @@ impl Writer {
         self.in_flight = None;
         self.failed = !ok;
         true
+    }
+
+    /// Whether a write is in flight.
+    #[must_use]
+    pub fn is_writing(&self) -> bool {
+        self.in_flight.is_some()
     }
 
     /// Whether the stored state is up to date: nothing changed since the last
@@ -1222,11 +1237,14 @@ mod tests {
         writer.tick();
         assert!(writer.is_due());
 
+        assert!(!writer.is_writing());
         let seq = writer.start();
         assert!(!writer.wants_ticks());
         assert!(!writer.is_settled(), "in flight");
+        assert!(writer.is_writing());
         assert!(writer.finish(seq, true));
         assert!(writer.is_settled());
+        assert!(!writer.is_writing());
     }
 
     #[test]

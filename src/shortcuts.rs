@@ -6,7 +6,8 @@
 //!   widget can use Esc for its own purposes first. When the unsaved-changes
 //!   prompt is showing, Esc cancels it instead (see `App::update`).
 //! - Ctrl (Cmd on macOS) + N / O / S / Shift+S / W / E: new, open, save,
-//!   save as, close the document, cycle the view mode. Ctrl + `=` (or `+`) / `-` / `0`: zoom the PDF in,
+//!   save as, close the document, cycle the view mode. Ctrl + Shift+O / B:
+//!   open a folder, collapse or restore the sidebar. F5 refreshes the folder. Ctrl + `=` (or `+`) / `-` / `0`: zoom the PDF in,
 //!   out, or to fit the width. These work while the editor has focus: the
 //!   editor's key binding ([`editor_binding`]) leaves them alone.
 //! - PageDown / PageUp / Home / End: next, previous, first and last PDF page,
@@ -14,7 +15,8 @@
 //!   Up / Down scroll the PDF a little, likewise.
 //! - A window close request becomes [`Message::CloseRequested`], so unsaved
 //!   changes can be kept (hot exit) or guarded, and a scale-factor change becomes
-//!   [`Message::ScaleFactorChanged`], so PDF pages stay sharp.
+//!   [`Message::ScaleFactorChanged`], so PDF pages stay sharp. The window's size
+//!   becomes [`Message::WindowResized`], which bounds the sidebar's width.
 //! - A file dropped on the window becomes [`Message::FileDropped`]; files
 //!   dragged over the window or leaving it become [`Message::FilesDragged`],
 //!   which marks the start of a new drop.
@@ -54,6 +56,9 @@ pub fn from_event(event: Event, status: event::Status, _window: window::Id) -> O
         Event::Window(window::Event::FileHovered(_) | window::Event::FilesHoveredLeft) => {
             Some(Message::FilesDragged)
         }
+        Event::Window(window::Event::Resized(size) | window::Event::Opened { size, .. }) => {
+            Some(Message::WindowResized(size))
+        }
         _ => None,
     }
 }
@@ -75,6 +80,7 @@ pub fn from_key(
 
     match key {
         Key::Named(Named::F11) => Some(Message::ToggleFullscreen),
+        Key::Named(Named::F5) => Some(Message::RefreshFolder),
         Key::Named(named) if status == event::Status::Ignored => match named {
             Named::Escape => Some(Message::ExitFullscreen),
             Named::PageDown => Some(Message::NextPage),
@@ -107,6 +113,8 @@ pub fn command(key: &Key, physical_key: Physical, modifiers: Modifiers) -> Optio
     ) {
         ('n', false) => Some(Message::New),
         ('o', false) => Some(Message::Open),
+        ('o', true) => Some(Message::OpenFolder),
+        ('b', false) => Some(Message::ToggleSidebar),
         ('s', false) => Some(Message::Save),
         ('s', true) => Some(Message::SaveAs),
         ('w', false) => Some(Message::CloseDocument),
@@ -175,6 +183,35 @@ mod tests {
     }
 
     #[test]
+    fn f5_refreshes_the_folder_even_when_captured() {
+        let event = press(Key::Named(Named::F5), Modifiers::empty(), false);
+        assert_eq!(
+            shortcut(event.clone(), Ignored),
+            Some(Message::RefreshFolder)
+        );
+        assert_eq!(shortcut(event, Captured), Some(Message::RefreshFolder));
+        let ctrl = press(Key::Named(Named::F5), Modifiers::CTRL, false);
+        assert_eq!(shortcut(ctrl, Ignored), None);
+    }
+
+    #[test]
+    fn window_sizes_are_reported() {
+        let size = iced::Size::new(800.0, 600.0);
+        assert_eq!(
+            shortcut(Event::Window(window::Event::Resized(size)), Ignored),
+            Some(Message::WindowResized(size))
+        );
+        let opened = window::Event::Opened {
+            position: None,
+            size,
+        };
+        assert_eq!(
+            shortcut(Event::Window(opened), Ignored),
+            Some(Message::WindowResized(size))
+        );
+    }
+
+    #[test]
     fn escape_exits_fullscreen_only_when_not_captured() {
         let event = press(ESC, Modifiers::empty(), false);
         assert_eq!(
@@ -203,6 +240,17 @@ mod tests {
         let cases = [
             ("n", Modifiers::COMMAND, Message::New),
             ("o", Modifiers::COMMAND, Message::Open),
+            (
+                "o",
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Message::OpenFolder,
+            ),
+            (
+                "O",
+                Modifiers::COMMAND | Modifiers::SHIFT,
+                Message::OpenFolder,
+            ),
+            ("b", Modifiers::COMMAND, Message::ToggleSidebar),
             ("s", Modifiers::COMMAND, Message::Save),
             ("s", Modifiers::COMMAND | Modifiers::SHIFT, Message::SaveAs),
             ("S", Modifiers::COMMAND | Modifiers::SHIFT, Message::SaveAs),
@@ -236,6 +284,9 @@ mod tests {
             ("n", Modifiers::COMMAND | Modifiers::SHIFT),
             ("w", Modifiers::empty()),
             ("w", Modifiers::COMMAND | Modifiers::SHIFT),
+            ("b", Modifiers::COMMAND | Modifiers::SHIFT),
+            ("b", Modifiers::empty()),
+            ("o", Modifiers::COMMAND | Modifiers::ALT | Modifiers::SHIFT),
             ("q", Modifiers::COMMAND),
             ("-", Modifiers::COMMAND | Modifiers::SHIFT),
             ("0", Modifiers::COMMAND | Modifiers::SHIFT),
@@ -361,6 +412,8 @@ mod tests {
             ("s", Modifiers::COMMAND),
             ("s", Modifiers::COMMAND | Modifiers::SHIFT),
             ("o", Modifiers::COMMAND),
+            ("o", Modifiers::COMMAND | Modifiers::SHIFT),
+            ("b", Modifiers::COMMAND),
             ("n", Modifiers::COMMAND),
             ("w", Modifiers::COMMAND),
             ("e", Modifiers::COMMAND),

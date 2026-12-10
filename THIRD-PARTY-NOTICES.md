@@ -65,11 +65,12 @@ By license:
   binary release must reproduce them.
 - **BSD-3-Clause**: `tiny-skia`, `tiny-skia-path` (also `moxcms` and `pxfm`, which offer
   Apache-2.0 as an alternative). Full text below.
-- **ISC**: `libloading`. Full text below.
+- **ISC**: `libloading`; `inotify`, `inotify-sys` (Linux folder watching). Full texts
+  below.
 - **Zlib**: `foldhash`, `slotmap` (no notice required in binaries).
-- **BSL-1.0**: `clipboard-win`, `error-code` (Windows only; no notice required in
-  binaries).
-- **CC0-1.0**: `hexf-parse` (public domain dedication).
+- **BSL-1.0**: `clipboard-win`, `error-code` (Windows only), `xxhash-rust` (no notice
+  required in binaries).
+- **CC0-1.0**: `hexf-parse`, `notify` (public domain dedication).
 - **Unicode-3.0** (together with MIT OR Apache-2.0): `unicode-ident`.
 - Crates offering a GPL or LGPL option (`self_cell`: Apache-2.0 OR GPL-2.0-only;
   `r-efi`: MIT OR Apache-2.0 OR LGPL-2.1-or-later) are used under their permissive
@@ -211,6 +212,26 @@ SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS. IN NO 
 AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
 WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT,
 NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
+THIS SOFTWARE.
+```
+
+### ISC: inotify, inotify-sys
+
+Both crates carry the same license text.
+
+```text
+Copyright (c) Hanno Braun and contributors
+
+Permission to use, copy, modify, and/or distribute this software for any purpose
+with or without fee is hereby granted, provided that the above copyright notice
+and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES WITH
+REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF MERCHANTABILITY AND
+FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR ANY SPECIAL, DIRECT,
+INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS
+OF USE, DATA OR PROFITS, WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER
+TORTIOUS ACTION, ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF
 THIS SOFTWARE.
 ```
 

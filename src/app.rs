@@ -71,6 +71,7 @@ use iced::{Element, Size, Subscription, Task, event};
 use crate::cli::Options;
 use crate::document::{DocId, Document, DocumentKind};
 use crate::file_io::{self, FileError};
+use crate::folder::{self, Folder, FolderId, Listing};
 use crate::markdown_doc::MarkdownDoc;
 use crate::pdf_doc::{PageImage, PdfDoc};
 use crate::pdf_engine::{PageSize, PdfEngine, PdfError};
@@ -78,7 +79,9 @@ use crate::pdf_view::PDF_SCROLL_ID;
 use crate::pdfium_engine::PdfiumEngine;
 use crate::platform::{Platform, System};
 use crate::session::{self, Baseline, Conflict, Restorable, Startup, Store, StoredDoc, Writer};
-use crate::{preview, shortcuts, view, window_mode};
+use crate::watcher::{self, Backend, NotifyBackend, WatchBackend, WatchEvent, WatchSpec};
+use crate::workspace::{self, SidebarLoad, SidebarState};
+use crate::{preview, shortcuts, sidebar, view, window_mode};
 
 /// Everything that can happen in the application.
 #[derive(Debug, Clone, PartialEq)]
@@ -213,6 +216,50 @@ pub enum Message {
     DiscardParked,
     /// Hide the notice.
     DismissNotice,
+
+    /// Pick a folder to show in the sidebar (Ctrl+Shift+O).
+    OpenFolder,
+    /// The folder dialog finished; `None` if cancelled.
+    FolderPicked(Option<PathBuf>),
+    /// Close the folder and hide the sidebar.
+    CloseFolder,
+    /// Collapse or restore the sidebar (Ctrl+B).
+    ToggleSidebar,
+    /// Read the folder's visible directories again (F5); restarts watching
+    /// if it failed.
+    RefreshFolder,
+    /// Expand or collapse a subfolder in the sidebar.
+    ToggleDir(PathBuf),
+    /// Open a document clicked in the sidebar (guarded like Open).
+    OpenEntry(PathBuf),
+    /// A directory of the folder was read.
+    DirRead {
+        /// The folder the read was started for.
+        folder: FolderId,
+        /// The directory.
+        dir: PathBuf,
+        /// The read's sequence number.
+        seq: u64,
+        /// What it lists, or why it could not be read.
+        result: Listing,
+    },
+    /// The folder watcher reported something.
+    FolderWatch(FolderId, WatchEvent),
+    /// The user pressed the sidebar's resize handle.
+    SidebarDragStarted,
+    /// The pointer moved to this x position while resizing the sidebar.
+    SidebarDragged(f32),
+    /// The user let go of the sidebar's resize handle.
+    SidebarDragEnded,
+    /// The window has this size.
+    WindowResized(Size),
+    /// A write of the remembered sidebar finished.
+    FolderWritten {
+        /// The write's sequence number.
+        seq: u64,
+        /// Whether it succeeded, or the error message.
+        result: Result<(), String>,
+    },
 }
 
 /// Which panes of a Markdown document are visible.
@@ -347,6 +394,57 @@ impl HotExit {
     }
 }
 
+/// The folder sidebar.
+#[derive(Debug)]
+struct Sidebar {
+    folder: Option<Folder>,
+    collapsed: bool,
+    /// The width the user chose; shown clamped to the window.
+    width: f32,
+    window_width: f32,
+    dragging: bool,
+    /// Why the folder is not watched, until watching works again.
+    watch_error: Option<String>,
+    /// Bumped to restart the watch.
+    watch_epoch: u64,
+    watcher: Backend,
+    /// Writes of the remembered sidebar.
+    writer: Writer,
+    /// The remembered sidebar was loaded and may be written.
+    persist: bool,
+}
+
+impl Sidebar {
+    fn new(watcher: Arc<dyn WatchBackend>) -> Self {
+        Self {
+            folder: None,
+            collapsed: false,
+            width: sidebar::DEFAULT_WIDTH,
+            window_width: crate::DEFAULT_WINDOW_SIZE.width,
+            dragging: false,
+            watch_error: None,
+            watch_epoch: 0,
+            watcher: Backend(watcher),
+            writer: Writer::default(),
+            persist: false,
+        }
+    }
+
+    /// What to remember.
+    fn state(&self) -> SidebarState {
+        SidebarState {
+            folder: self.folder.as_ref().map(|folder| folder.root().to_owned()),
+            expanded: self
+                .folder
+                .as_ref()
+                .map(|folder| folder.expanded().map(Path::to_owned).collect())
+                .unwrap_or_default(),
+            collapsed: self.collapsed,
+            width: self.width,
+        }
+    }
+}
+
 /// The application state.
 pub struct App {
     screen: Screen,
@@ -364,6 +462,7 @@ pub struct App {
     /// A file of the current drop was already taken; the drop's other files
     /// are ignored until the next drag starts.
     drop_taken: bool,
+    sidebar: Sidebar,
 }
 
 impl fmt::Debug for App {
@@ -377,6 +476,7 @@ impl fmt::Debug for App {
             .field("error", &self.error)
             .field("hot_exit", &self.hot_exit)
             .field("notice", &self.notice)
+            .field("sidebar", &self.sidebar)
             .finish_non_exhaustive()
     }
 }
@@ -441,18 +541,29 @@ impl App {
             hot_exit: HotExit::default(),
             notice: None,
             drop_taken: false,
+            sidebar: Sidebar::new(Arc::new(NotifyBackend)),
+        };
+        // A folder on the command line opens in the sidebar; the document
+        // area stays as it would be without arguments.
+        let (file, folder) = match options.file.clone() {
+            Some(path) if path.is_dir() => (None, Some(path)),
+            file => (file, None),
+        };
+        let folder = match folder {
+            Some(path) => app.open_folder(&path, Vec::new()),
+            None => Task::none(),
         };
         let Some(dir) = state_dir else {
-            let task = match options.file.clone() {
+            let task = match file {
                 Some(path) => app.open_path(path),
                 None => Task::none(),
             };
-            return (app, task);
+            return (app, Task::batch([folder, task]));
         };
 
         // A Markdown file waits for the session: its stored edits may need
         // restoring. Anything else opens right away.
-        let open = match options.file.clone() {
+        let open = match file {
             Some(path) if DocumentKind::from_path(&path) == DocumentKind::Markdown => {
                 app.hot_exit.deferred = Some(path);
                 Task::none()
@@ -465,7 +576,61 @@ impl App {
             async move { session::startup(&dir, file.as_deref()) },
             |startup| Message::SessionStarted(Box::new(startup)),
         );
-        (app, Task::batch([open, start]))
+        (app, Task::batch([folder, open, start]))
+    }
+
+    /// Uses `backend` to watch the open folder instead of the real file
+    /// system notifications (tests use a fake).
+    pub fn set_watcher(&mut self, backend: Arc<dyn WatchBackend>) {
+        self.sidebar.watcher = Backend(backend);
+    }
+
+    /// The folder shown in the sidebar, if any.
+    #[must_use]
+    pub fn folder(&self) -> Option<&Folder> {
+        self.sidebar.folder.as_ref()
+    }
+
+    /// Whether the sidebar is collapsed.
+    #[must_use]
+    pub fn sidebar_collapsed(&self) -> bool {
+        self.sidebar.collapsed
+    }
+
+    /// The sidebar's width on screen: the chosen width, clamped to the
+    /// window.
+    #[must_use]
+    pub fn sidebar_width(&self) -> f32 {
+        sidebar::clamp_width(self.sidebar.width, self.sidebar.window_width)
+    }
+
+    /// The window's width as last reported, in logical pixels.
+    #[must_use]
+    pub fn window_width(&self) -> f32 {
+        self.sidebar.window_width
+    }
+
+    /// Whether the sidebar's resize handle is being dragged.
+    #[must_use]
+    pub fn sidebar_dragging(&self) -> bool {
+        self.sidebar.dragging
+    }
+
+    /// Why the folder is not watched for changes, if it is not.
+    #[must_use]
+    pub fn watch_error(&self) -> Option<&str> {
+        self.sidebar.watch_error.as_deref()
+    }
+
+    /// The path of the open document, if it has one.
+    #[must_use]
+    pub fn document_path(&self) -> Option<&Path> {
+        match &self.screen {
+            Screen::Empty => None,
+            Screen::Markdown(doc) => doc.path(),
+            Screen::Pdf(doc) => Some(doc.path()),
+            Screen::Other(document) => Some(document.path()),
+        }
     }
 
     /// What the window shows.
@@ -586,9 +751,14 @@ impl App {
     /// including a write of the hot-exit session when one is due.
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
-        match self.session_write() {
-            Some(write) => Task::batch([task, write]),
-            None => task,
+        let writes: Vec<Task<Message>> = [self.session_write(), self.folder_write()]
+            .into_iter()
+            .flatten()
+            .collect();
+        if writes.is_empty() {
+            task
+        } else {
+            Task::batch(std::iter::once(task).chain(writes))
         }
     }
 
@@ -698,7 +868,226 @@ impl App {
             | Message::ParkedChecked(_)
             | Message::DiscardParked
             | Message::DismissNotice) => self.update_session(message),
+
+            message => self.update_sidebar(message),
         }
+    }
+
+    /// The sidebar's part of [`App::update`].
+    fn update_sidebar(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::OpenFolder => {
+                Task::perform(self.platform.pick_folder(), Message::FolderPicked)
+            }
+            Message::FolderPicked(Some(path)) => {
+                self.sidebar.collapsed = false;
+                // Picking the open folder again keeps its expanded folders.
+                let path = std::path::absolute(&path).unwrap_or(path);
+                let expanded = match &self.sidebar.folder {
+                    Some(folder) if folder.root() == path => {
+                        folder.expanded().map(Path::to_owned).collect()
+                    }
+                    _ => Vec::new(),
+                };
+                self.open_folder(&path, expanded)
+            }
+            Message::CloseFolder => {
+                if self.sidebar.folder.take().is_some() {
+                    self.sidebar.watch_error = None;
+                    self.sidebar.dragging = false;
+                    self.sidebar.writer.changed_now();
+                }
+                Task::none()
+            }
+            Message::ToggleSidebar => {
+                self.sidebar.collapsed = !self.sidebar.collapsed;
+                self.sidebar.dragging = false;
+                self.sidebar.writer.changed_now();
+                Task::none()
+            }
+            Message::RefreshFolder => match &mut self.sidebar.folder {
+                Some(folder) => {
+                    folder.mark_all_changed();
+                    self.sidebar.watch_error = None;
+                    self.sidebar.watch_epoch += 1;
+                    self.folder_reads()
+                }
+                None => Task::none(),
+            },
+            Message::ToggleDir(dir) => match &mut self.sidebar.folder {
+                Some(folder) => {
+                    folder.toggle(&dir);
+                    self.sidebar.writer.changed_now();
+                    self.folder_reads()
+                }
+                None => Task::none(),
+            },
+            Message::OpenEntry(path) => {
+                // Clicking the open document keeps it as it is.
+                let open = self
+                    .document_path()
+                    .is_some_and(|current| std::path::absolute(current).ok() == Some(path.clone()));
+                if open {
+                    Task::none()
+                } else {
+                    self.guard(PendingAction::OpenFile(path))
+                }
+            }
+            Message::DirRead {
+                folder,
+                dir,
+                seq,
+                result,
+            } => self.dir_read(folder, &dir, seq, result),
+            Message::FolderWatch(id, event) => self.folder_watch(id, event),
+            Message::SidebarDragStarted => {
+                self.sidebar.dragging = true;
+                Task::none()
+            }
+            Message::SidebarDragged(x) if self.sidebar.dragging => {
+                let width = x - sidebar::HANDLE_WIDTH / 2.0;
+                self.sidebar.width = sidebar::clamp_width(width, self.sidebar.window_width);
+                Task::none()
+            }
+            Message::SidebarDragEnded if self.sidebar.dragging => {
+                self.sidebar.dragging = false;
+                self.sidebar.writer.changed_now();
+                Task::none()
+            }
+            Message::WindowResized(size) => {
+                self.sidebar.window_width = size.width;
+                Task::none()
+            }
+            Message::FolderWritten { seq, result } => {
+                if self.sidebar.writer.finish(seq, result.is_ok()) {
+                    if let Err(error) = result {
+                        self.error = Some(format!("{}: {error}", view::REMEMBER_FAILED));
+                    }
+                    self.exit_if_kept()
+                } else {
+                    Task::none()
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Shows `root` in the sidebar with `expanded` subfolders open, and
+    /// starts reading it.
+    fn open_folder(&mut self, root: &Path, expanded: Vec<PathBuf>) -> Task<Message> {
+        self.sidebar.folder = Some(Folder::new(root, expanded));
+        self.sidebar.watch_error = None;
+        self.sidebar.writer.changed_now();
+        self.folder_reads()
+    }
+
+    /// One task per directory the sidebar still needs read.
+    fn folder_reads(&mut self) -> Task<Message> {
+        let Some(folder) = &mut self.sidebar.folder else {
+            return Task::none();
+        };
+        Task::batch(folder.start_reads().into_iter().map(|request| {
+            Task::perform(
+                async move {
+                    let result = folder::read_dir(&request.dir, &request.root);
+                    (request, result)
+                },
+                |(request, result)| Message::DirRead {
+                    folder: request.folder,
+                    dir: request.dir,
+                    seq: request.seq,
+                    result,
+                },
+            )
+        }))
+    }
+
+    fn dir_read(&mut self, id: FolderId, dir: &Path, seq: u64, result: Listing) -> Task<Message> {
+        match &mut self.sidebar.folder {
+            Some(folder) if folder.id() == id => {
+                let before = folder.expanded().count();
+                if folder.finish_read(dir, seq, result) {
+                    if folder.expanded().count() != before {
+                        self.sidebar.writer.changed_now();
+                    }
+                    self.folder_reads()
+                } else {
+                    Task::none()
+                }
+            }
+            _ => Task::none(),
+        }
+    }
+
+    fn folder_watch(&mut self, id: FolderId, event: WatchEvent) -> Task<Message> {
+        match &mut self.sidebar.folder {
+            Some(folder) if folder.id() == id => match event {
+                WatchEvent::Started => {
+                    self.sidebar.watch_error = None;
+                    Task::none()
+                }
+                WatchEvent::Changed(changes) => {
+                    if changes.everything {
+                        folder.mark_all_changed();
+                    } else {
+                        folder.mark_changed(changes.dirs.iter().map(PathBuf::as_path));
+                    }
+                    self.folder_reads()
+                }
+                WatchEvent::Failed(error) => {
+                    self.sidebar.watch_error = Some(error);
+                    Task::none()
+                }
+            },
+            _ => Task::none(),
+        }
+    }
+
+    /// Applies the remembered sidebar at startup. A folder that is already
+    /// open (from the command line) wins; it gets the remembered expanded
+    /// subfolders if it is the same folder.
+    fn restore_sidebar(&mut self, load: SidebarLoad) -> Task<Message> {
+        if let Some(notice) = load.notice {
+            self.add_notice(notice);
+        }
+        self.sidebar.persist = load.writable;
+        let Some(state) = load.state else {
+            return Task::none();
+        };
+        self.sidebar.width = state.width;
+        if let Some(folder) = &mut self.sidebar.folder {
+            if state.folder.as_deref() == Some(folder.root()) {
+                folder.expand_all(state.expanded);
+            }
+            return self.folder_reads();
+        }
+        self.sidebar.collapsed = state.collapsed;
+        match state.folder {
+            Some(root) => self.open_folder(&root, state.expanded),
+            None => Task::none(),
+        }
+    }
+
+    /// Shows `notice`, after any notice already showing.
+    fn add_notice(&mut self, notice: String) {
+        self.notice = Some(match self.notice.take() {
+            Some(earlier) => format!("{earlier} {notice}"),
+            None => notice,
+        });
+    }
+
+    /// Starts a write of the remembered sidebar if one is due.
+    fn folder_write(&mut self) -> Option<Task<Message>> {
+        if !self.sidebar.persist || !self.sidebar.writer.is_due() {
+            return None;
+        }
+        let store = self.hot_exit.store.clone()?;
+        let state = self.sidebar.state();
+        let seq = self.sidebar.writer.start();
+        Some(Task::perform(
+            async move { workspace::write(&store, &state) },
+            move |result| Message::FolderWritten { seq, result },
+        ))
     }
 
     fn set_view_mode(&mut self, mode: ViewMode) -> Task<Message> {
@@ -757,6 +1146,7 @@ impl App {
     /// The session is open (or not): restore, park or just open the file.
     fn session_started(&mut self, startup: Startup) -> Task<Message> {
         let deferred = self.hot_exit.deferred.take();
+        let mut restore_sidebar = Task::none();
         let (stored, for_file) = match startup {
             Startup::Locked => {
                 self.notice = Some(view::SECOND_INSTANCE.to_owned());
@@ -771,11 +1161,13 @@ impl App {
                 notice,
                 stored,
                 for_file,
+                sidebar,
             } => {
                 self.hot_exit.store = Some(store);
                 if notice.is_some() {
                     self.notice = notice;
                 }
+                restore_sidebar = self.restore_sidebar(*sidebar);
                 (stored, for_file)
             }
         };
@@ -784,7 +1176,7 @@ impl App {
         let busy = self.is_dirty();
         let restore_now =
             !busy && (for_file || (deferred.is_none() && matches!(self.screen, Screen::Empty)));
-        match stored {
+        let document = match stored {
             Some(stored) if restore_now => self.restore(stored),
             parked => {
                 self.hot_exit.parked = parked.map(|stored| stored.doc);
@@ -793,7 +1185,8 @@ impl App {
                     _ => Task::none(),
                 }
             }
-        }
+        };
+        Task::batch([restore_sidebar, document])
     }
 
     /// Shows a stored document with its unsaved edits.
@@ -825,7 +1218,7 @@ impl App {
             }
             Err(error) => {
                 self.error = Some(format!("{}: {error}", view::KEEP_FAILED));
-                if self.hot_exit.quitting {
+                if self.hot_exit.quitting && !self.hot_exit.fallback {
                     // Nothing may be lost silently: ask instead.
                     self.hot_exit.quitting = false;
                     self.hot_exit.fallback = true;
@@ -914,19 +1307,20 @@ impl App {
         }
     }
 
-    /// Exits, after writing the session when hot exit is on.
+    /// Exits, after writing the session when hot exit is on, and after a
+    /// write of the remembered sidebar that is under way.
     fn quit(&mut self) -> Task<Message> {
-        if !self.hot_exit.keeps_on_close() {
-            return iced::exit();
+        if self.hot_exit.keeps_on_close() {
+            self.hot_exit.writer.flush();
         }
         self.hot_exit.quitting = true;
-        self.hot_exit.writer.flush();
         self.exit_if_kept()
     }
 
-    /// Exits if closing and the session is written.
+    /// Exits if closing and everything is written.
     fn exit_if_kept(&self) -> Task<Message> {
-        if self.hot_exit.quitting && self.hot_exit.writer.is_settled() {
+        let session_done = !self.hot_exit.keeps_on_close() || self.hot_exit.writer.is_settled();
+        if self.hot_exit.quitting && session_done && !self.sidebar.writer.is_writing() {
             iced::exit()
         } else {
             Task::none()
@@ -1237,20 +1631,35 @@ impl App {
     }
 
     /// Listens for events from outside the widget tree (keyboard shortcuts
-    /// and close requests), and for time passing while session changes wait
-    /// to be written.
+    /// and close requests), for time passing while session changes wait
+    /// to be written, for changes in the open folder, and for the pointer
+    /// while the sidebar is being resized.
     pub fn subscription(&self) -> Subscription<Message> {
-        let events = event::listen_with(shortcuts::from_event);
+        let mut subscriptions = vec![event::listen_with(shortcuts::from_event)];
         if self.hot_exit.writable() && self.hot_exit.writer.wants_ticks() {
-            Subscription::batch([
-                events,
-                Subscription::run(session::ticks).map(|()| Message::SessionTick),
-            ])
-        } else {
-            events
+            subscriptions.push(Subscription::run(session::ticks).map(|()| Message::SessionTick));
         }
+        if let Some(folder) = &self.sidebar.folder {
+            let spec = WatchSpec {
+                backend: self.sidebar.watcher.clone(),
+                folder: folder.id(),
+                epoch: self.sidebar.watch_epoch,
+                dirs: folder.watched_dirs(),
+            };
+            subscriptions.push(
+                Subscription::run_with(spec, watcher::watch_stream)
+                    .map(|(id, event)| Message::FolderWatch(id, event)),
+            );
+        }
+        if self.sidebar.dragging {
+            subscriptions.push(event::listen_with(sidebar::drag_event));
+        }
+        Subscription::batch(subscriptions)
     }
 }
+
+#[cfg(test)]
+mod sidebar_tests;
 
 #[cfg(test)]
 #[allow(

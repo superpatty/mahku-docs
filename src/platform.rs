@@ -1,5 +1,5 @@
-//! The seam between the application and the desktop: file dialogs and
-//! opening links in other programs.
+//! The seam between the application and the desktop: file and folder
+//! dialogs and opening links in other programs.
 //!
 //! [`App`](crate::app::App) talks to the desktop only through the [`Platform`]
 //! trait and turns the returned futures into iced tasks. The real
@@ -21,6 +21,10 @@ pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 pub trait Platform {
     /// Asks the user for a document to open; `None` if they cancel.
     fn pick_file_to_open(&self) -> BoxFuture<Option<PathBuf>>;
+
+    /// Asks the user for a folder to show in the sidebar; `None` if they
+    /// cancel.
+    fn pick_folder(&self) -> BoxFuture<Option<PathBuf>>;
 
     /// Asks the user where to save a document; `None` if they cancel.
     ///
@@ -54,6 +58,13 @@ impl Platform for System {
             .add_filter("All files", &["*"])
             .pick_file();
         Box::pin(async move { picked.await.map(|file| file.path().to_owned()) })
+    }
+
+    fn pick_folder(&self) -> BoxFuture<Option<PathBuf>> {
+        let picked = rfd::AsyncFileDialog::new()
+            .set_title("Open folder")
+            .pick_folder();
+        Box::pin(async move { picked.await.map(|folder| folder.path().to_owned()) })
     }
 
     fn pick_save_path(
@@ -90,6 +101,7 @@ mod tests {
     fn system_requests_are_lazy() {
         let system = System;
         drop(system.pick_file_to_open());
+        drop(system.pick_folder());
         drop(system.pick_save_path("notes.md", Some(Path::new("/tmp"))));
         drop(system.pick_save_path("Untitled.md", None));
         drop(system.open("https://iced.rs"));
