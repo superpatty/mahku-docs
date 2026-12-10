@@ -668,15 +668,16 @@ mod tests {
         assert!((pdf.scroll_y() - scroll).abs() < f32::EPSILON);
         assert_eq!(pdf.zoom_draft(), Some("2"));
 
-        // Ctrl+= zooms in, which replaces the draft.
+        // Ctrl+= (Cmd+= on macOS: `Modifiers::COMMAND`) zooms in, which
+        // replaces the draft.
         let _ = ui.simulate([
-            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
+            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::COMMAND)),
             Event::Keyboard(keyboard::Event::KeyPressed {
                 key: Key::Character("=".into()),
                 modified_key: Key::Character("=".into()),
                 physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Equal),
                 location: keyboard::Location::Standard,
-                modifiers: Modifiers::CTRL,
+                modifiers: Modifiers::COMMAND,
                 text: None,
                 repeat: false,
             }),
