@@ -47,7 +47,22 @@ module_name_repetitions = "allow"
 dbg_macro = "warn"
 todo = "warn"
 
+# Release builds are for shipping: smaller and faster at the cost of build
+# time. With dependencies already built, linking takes about 1m45s on a
+# 20-thread machine (thin LTO: about 20 s). Debug builds and `cargo test` are
+# unaffected.
 [profile.release]
-lto = "thin"
+# Whole-program LTO: about 10% smaller than thin LTO (17.6 vs 19.5 MB).
+lto = "fat"
+# One codegen unit lets LLVM optimize across the whole crate; no parallel
+# codegen speedup is needed for a release build.
 codegen-units = 1
+# Debug symbols are not shipped; panics still print a message and, with
+# RUST_BACKTRACE=1, an (unsymbolized) backtrace.
 strip = "symbols"
+# Panics keep unwinding (the default). Aborting would save about 1.6 MB, but a
+# panic on the PDFium worker thread (say, a bug triggered by a malformed PDF)
+# would then kill the app and lose unsaved edits. Unwinding confines it to
+# that thread: PDFs report "engine stopped" and the editor and hot exit keep
+# working.
+panic = "unwind"
