@@ -91,7 +91,8 @@ pub fn toolbar_controls<'a>(
 }
 
 /// The zoom percentage: a borderless button that starts editing when
-/// clicked, or, while editing, a text field (Enter applies, Esc cancels).
+/// clicked, or, while editing, a text field (Enter applies, Esc cancels;
+/// Tab applies too, through [`crate::shortcuts::while_editing_zoom`]).
 /// Both have the same size.
 fn zoom_field(doc: &PdfDoc) -> Element<'_, Message> {
     match doc.zoom_draft() {
@@ -445,6 +446,161 @@ mod tests {
                 assert!(ui.find(label.as_str()).is_some());
                 assert!(ui.find(selector::id(ZOOM_INPUT_ID)).is_none());
             }
+        }
+    }
+
+    /// Presses and releases Tab, with Shift held if `shift`, as winit
+    /// reports it (the press carries a `\t` text). Returns the status of the
+    /// press.
+    fn tab(ui: &mut Harness, shift: bool) -> Status {
+        let modifiers = if shift {
+            Modifiers::SHIFT
+        } else {
+            Modifiers::empty()
+        };
+        let key = Key::Named(Named::Tab);
+        let physical_key = keyboard::key::Physical::Code(keyboard::key::Code::Tab);
+        let statuses = ui.simulate([
+            Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: key.clone(),
+                modified_key: key.clone(),
+                physical_key,
+                location: keyboard::Location::Standard,
+                modifiers,
+                text: Some("\t".into()),
+                repeat: false,
+            }),
+            Event::Keyboard(keyboard::Event::KeyReleased {
+                key: key.clone(),
+                modified_key: key,
+                physical_key,
+                location: keyboard::Location::Standard,
+                modifiers,
+            }),
+            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::empty())),
+        ]);
+        statuses[1]
+    }
+
+    #[test]
+    fn tab_and_shift_tab_apply_the_typed_zoom_like_enter() {
+        for shift in [false, true] {
+            let engine = Arc::new(FakeEngine::default());
+            let (app, _, engine) = app_with_engine(
+                &Options {
+                    fullscreen: true,
+                    file: Some("paper.pdf".into()),
+                },
+                engine,
+            );
+            let mut ui = Harness::new(app);
+            let label = ui.app.pdf().unwrap().zoom_label();
+            let generation = ui.app.pdf().unwrap().generation();
+            let _ = ui.click(label.as_str());
+            let _ = ui.typewrite("150");
+            let renders = engine.renders().len();
+
+            // The field ignores Tab (no `\t` typed, no focus moved); the
+            // shortcut subscription applies the draft.
+            assert_eq!(tab(&mut ui, shift), Status::Ignored, "shift {shift}");
+            assert_eq!(
+                ui.sent
+                    .iter()
+                    .filter(|m| **m == Message::SubmitZoom)
+                    .count(),
+                1,
+                "shift {shift}"
+            );
+            let pdf = ui.app.pdf().unwrap();
+            assert_eq!(pdf.zoom(), Zoom::Scale(1.5), "shift {shift}");
+            assert_eq!(pdf.zoom_label(), "150%");
+            assert_eq!(pdf.zoom_draft(), None);
+            assert_eq!(pdf.generation(), generation + 1);
+            let new_renders = &engine.renders()[renders..];
+            assert!(!new_renders.is_empty(), "pages re-render");
+            assert!(
+                new_renders
+                    .iter()
+                    .all(|r| r.width == pdf.render_size(r.page).0)
+            );
+
+            // The field is gone and nothing else took focus; the label shows
+            // the new zoom. Nothing but the submit (and the renders it
+            // asked for) happened.
+            assert!(ui.find(selector::id(ZOOM_INPUT_ID)).is_none());
+            assert!(ui.find(selector::is_focused()).is_none());
+            assert!(ui.find("150%").is_some());
+            assert!(ui.app.is_fullscreen());
+            let after_submit: Vec<_> = ui
+                .sent
+                .iter()
+                .skip_while(|m| **m != Message::SubmitZoom)
+                .filter(|m| !matches!(m, Message::PdfPageRendered { .. }))
+                .collect();
+            assert_eq!(after_submit, [&Message::SubmitZoom], "shift {shift}");
+
+            // Once the field is gone, Tab does nothing.
+            let sent = ui.sent.len();
+            assert_eq!(tab(&mut ui, shift), Status::Ignored);
+            assert_eq!(ui.sent.len(), sent);
+            assert_eq!(ui.app.pdf().unwrap().zoom(), Zoom::Scale(1.5));
+        }
+    }
+
+    #[test]
+    fn tab_clamps_or_reverts_like_enter() {
+        for (typed, expected) in [("9999", Some(500)), ("abc", None), ("", None)] {
+            let mut ui = editing(FakeEngine::default());
+            let before = ui.app.pdf().unwrap().zoom_percent();
+            let generation = ui.app.pdf().unwrap().generation();
+            if typed.is_empty() {
+                let _ = ui.tap_key(Named::Backspace);
+            } else {
+                let _ = ui.typewrite(typed);
+            }
+            assert_eq!(draft(&ui).as_deref(), Some(typed));
+            let _ = tab(&mut ui, false);
+            let pdf = ui.app.pdf().unwrap();
+            assert_eq!(pdf.zoom_draft(), None, "{typed:?}");
+            if let Some(percent) = expected {
+                assert_eq!(pdf.zoom_percent(), percent, "{typed:?}");
+                assert_eq!(pdf.zoom(), Zoom::Scale(5.0), "{typed:?}");
+                assert_eq!(pdf.generation(), generation + 1, "{typed:?}");
+            } else {
+                assert_eq!(pdf.zoom(), Zoom::FitWidth, "{typed:?}");
+                assert_eq!(pdf.zoom_percent(), before, "{typed:?}");
+                assert_eq!(pdf.generation(), generation, "{typed:?}");
+            }
+            let label = pdf.zoom_label();
+            assert!(ui.find(label.as_str()).is_some(), "{typed:?}");
+            assert!(ui.find(selector::id(ZOOM_INPUT_ID)).is_none());
+        }
+    }
+
+    #[test]
+    fn ctrl_or_alt_tab_leaves_the_draft_alone() {
+        for modifiers in [Modifiers::CTRL, Modifiers::ALT] {
+            let mut ui = editing(FakeEngine::default());
+            let _ = ui.typewrite("150");
+            let key = Key::Named(Named::Tab);
+            let _ = ui.simulate([
+                Event::Keyboard(keyboard::Event::ModifiersChanged(modifiers)),
+                Event::Keyboard(keyboard::Event::KeyPressed {
+                    key: key.clone(),
+                    modified_key: key,
+                    physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Tab),
+                    location: keyboard::Location::Standard,
+                    modifiers,
+                    text: Some("\t".into()),
+                    repeat: false,
+                }),
+            ]);
+            assert!(!ui.sent.contains(&Message::SubmitZoom), "{modifiers:?}");
+            let pdf = ui.app.pdf().unwrap();
+            assert_eq!(pdf.zoom_draft(), Some("150"), "{modifiers:?}");
+            assert_eq!(pdf.zoom(), Zoom::FitWidth);
+            assert!(ui.find(selector::id(ZOOM_INPUT_ID)).is_some());
         }
     }
 

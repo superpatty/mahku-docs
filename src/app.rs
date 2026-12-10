@@ -194,8 +194,8 @@ pub enum Message {
     EditZoom,
     /// The text in the zoom field changed.
     ZoomInput(String),
-    /// Enter in the zoom field: apply the typed percentage (if it is one)
-    /// and stop editing.
+    /// Enter, Tab or Shift+Tab in the zoom field: apply the typed percentage
+    /// (if it is one) and stop editing.
     SubmitZoom,
     /// Esc while editing the zoom: stop editing without changing the zoom.
     CancelZoomEdit,

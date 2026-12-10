@@ -22,9 +22,10 @@
 //!   which marks the start of a new drop.
 //!
 //! - While the PDF zoom percentage is being typed ([`while_editing_zoom`]),
-//!   Esc cancels the typing instead of leaving fullscreen, the page keys do
-//!   not move the PDF, and every pointer press checks whether the zoom field
-//!   still has focus. Everything else works as above.
+//!   Tab and Shift+Tab apply it like Enter, Esc cancels the typing instead
+//!   of leaving fullscreen, the page keys do not move the PDF, and every
+//!   pointer press checks whether the zoom field still has focus. Everything
+//!   else works as above.
 //!
 //! Auto-repeated key presses are ignored, so holding a key does not flicker
 //! the window or open a dialog repeatedly.
@@ -78,6 +79,12 @@ pub fn from_event(event: Event, status: event::Status, _window: window::Id) -> O
 /// move the PDF while typing. A pointer press anywhere becomes
 /// [`Message::CheckZoomFocus`], because the field has no "focus lost"
 /// event.
+///
+/// The field ignores Tab (it types no control characters, and iced moves
+/// no focus on Tab by itself), so Tab and Shift+Tab become
+/// [`Message::SubmitZoom`], the same as Enter. Tab with Ctrl, Alt or the
+/// logo key held, and auto-repeated Tabs, are left to [`from_event`],
+/// which maps none of them.
 #[must_use]
 #[allow(
     clippy::needless_pass_by_value,
@@ -91,6 +98,14 @@ pub fn while_editing_zoom(
     match &event {
         Event::Mouse(mouse::Event::ButtonPressed(_))
         | Event::Touch(touch::Event::FingerPressed { .. }) => Some(Message::CheckZoomFocus),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Tab),
+            modifiers,
+            repeat: false,
+            ..
+        }) if !modifiers.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::LOGO) => {
+            Some(Message::SubmitZoom)
+        }
         Event::Keyboard(keyboard::Event::KeyPressed {
             key: Key::Named(named),
             modifiers,
@@ -392,6 +407,40 @@ mod tests {
             );
         }
         assert_eq!(editing(press(ESC, Modifiers::CTRL, false), Ignored), None);
+    }
+
+    #[test]
+    fn tab_applies_the_typed_zoom_like_enter() {
+        const TAB: Key = Key::Named(Named::Tab);
+        for modifiers in [Modifiers::empty(), Modifiers::SHIFT] {
+            for status in [Ignored, Captured] {
+                assert_eq!(
+                    editing(press(TAB, modifiers, false), status),
+                    Some(Message::SubmitZoom),
+                    "{modifiers:?} {status:?}"
+                );
+            }
+        }
+        for modifiers in [
+            Modifiers::CTRL,
+            Modifiers::ALT,
+            Modifiers::LOGO,
+            Modifiers::CTRL | Modifiers::SHIFT,
+            Modifiers::ALT | Modifiers::SHIFT,
+            Modifiers::LOGO | Modifiers::SHIFT,
+            Modifiers::CTRL | Modifiers::ALT,
+        ] {
+            assert_eq!(
+                editing(press(TAB, modifiers, false), Ignored),
+                None,
+                "{modifiers:?}"
+            );
+        }
+        assert_eq!(editing(press(TAB, Modifiers::empty(), true), Ignored), None);
+        // Once the field is gone, Tab is not a shortcut.
+        for modifiers in [Modifiers::empty(), Modifiers::SHIFT] {
+            assert_eq!(shortcut(press(TAB, modifiers, false), Ignored), None);
+        }
     }
 
     #[test]
