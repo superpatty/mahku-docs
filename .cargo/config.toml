@@ -1,0 +1,4 @@
+# Headless widget tests (iced_test) use the CPU renderer so they behave the
+# same on machines with and without a GPU, including CI runners.
+[env]
+ICED_TEST_BACKEND = { value = "tiny-skia", force = false }
