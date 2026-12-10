@@ -11,13 +11,8 @@ Terminal=false
 Categories=Office;Viewer;
 Keywords=markdown;md;pdf;document;viewer;editor;preview;
 MimeType=text/markdown;text/x-markdown;application/pdf;
-# StartupNotify stays false until the app can complete a startup sequence.
-# With true, the launcher starts one and passes its token in
-# XDG_ACTIVATION_TOKEN, but iced 0.14 never hands that token to winit
-# (WindowAttributesExtStartupNotify::with_activation_token), so the window is
-# never activated with it. On GNOME (mutter) the pending sequence turns every
-# shape cursor, the app's own included, into the busy cursor, and that cursor
-# sticks until the pointer leaves the window. See "Packaging files" in the
-# source tree's CONTRIBUTING.md.
-StartupNotify=false
+# The launcher passes a startup token in XDG_ACTIVATION_TOKEN; the app
+# activates its window with it (src/activation.rs in the source tree), which
+# ends the launch feedback (on GNOME, the busy cursor).
+StartupNotify=true
 StartupWMClass=mahku-docs

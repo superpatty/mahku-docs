@@ -68,8 +68,7 @@ First version. Nothing has been published yet.
 ### Fixed
 
 - Launching from the GNOME launcher no longer leaves the busy cursor over the window
-  until the pointer leaves it. The desktop entry now sets `StartupNotify=false`: the app
-  cannot complete a startup sequence yet, because iced 0.14 gives no way to pass the
-  launcher's `XDG_ACTIVATION_TOKEN` to the window, and while a sequence is pending
-  GNOME shows the busy cursor over the app too. Re-run `scripts/install-linux.sh` to
-  install the updated entry.
+  until the pointer leaves it. The app now completes the launcher's startup
+  notification: it activates its window with the token from `XDG_ACTIVATION_TOKEN`
+  (or `DESKTOP_STARTUP_ID`) on Wayland, which iced 0.14 does not do. The desktop entry
+  keeps `StartupNotify=true`. Re-run `scripts/install-linux.sh` to install the new build.

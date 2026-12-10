@@ -32,13 +32,22 @@ serde_json = "1"
 # Already used by iced's software renderer; draws the window icon.
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
 
+# Talk to winit's Wayland connection to complete the launcher's startup
+# notification (src/activation). Already in the tree through winit, with the
+# system libwayland backend winit uses.
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-backend = { version = "0.3", features = ["client_system"] }
+wayland-client = "0.31"
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
+
 [dev-dependencies]
 iced_test = "0.14"
 png = "0.18"
 tempfile = "3"
 
 [lints.rust]
-unsafe_code = "forbid"
+# Denied everywhere; src/activation/wayland.rs alone allows it.
+unsafe_code = "deny"
 missing_docs = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
 unused_qualifications = "warn"

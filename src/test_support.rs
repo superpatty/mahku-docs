@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use iced::window::raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
+};
 use iced::window::{self, Mode};
 use iced::{Event, Font, Pixels, Size, Task, Theme, event, mouse};
 use iced_test::core::renderer::Headless;
@@ -43,6 +46,20 @@ impl FakeWindow {
     }
 }
 
+/// A fake window has no native window: `window::run` callbacks see the
+/// handles as unavailable.
+impl HasWindowHandle for FakeWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
+
+impl HasDisplayHandle for FakeWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Err(HandleError::Unavailable)
+    }
+}
+
 /// What a task did when driven to completion.
 #[derive(Debug, Default, PartialEq)]
 pub struct TaskRun {
@@ -54,12 +71,14 @@ pub struct TaskRun {
     pub exited: bool,
     /// How many widget operations (such as focusing) the task requested.
     pub widget_operations: usize,
+    /// The windows `window::run` callbacks ran on (with the fake window).
+    pub windows_run: Vec<window::Id>,
 }
 
 /// Runs `task` to completion, answering window queries from `window`.
 ///
 /// `None` simulates an application with no open window. Any action other than
-/// window-mode queries and changes, widget operations, output and exit fails
+/// window-mode queries and changes, `window::run`, widget operations, output and exit fails
 /// the test.
 pub fn drive(task: Task<Message>, window: Option<&FakeWindow>) -> TaskRun {
     let mut run = TaskRun::default();
@@ -83,6 +102,12 @@ pub fn drive(task: Task<Message>, window: Option<&FakeWindow>) -> TaskRun {
                 }
                 Action::Window(window::Action::SetMode(id, mode)) => {
                     run.set_modes.push((id, mode));
+                }
+                Action::Window(window::Action::Run(id, callback)) => {
+                    let window = window.expect("window::run without a window");
+                    assert_eq!(id, window.id);
+                    callback(window);
+                    run.windows_run.push(id);
                 }
                 Action::Window(window::Action::GetScaleFactor(id, reply)) => {
                     let window = window.expect("scale factor queried without a window");

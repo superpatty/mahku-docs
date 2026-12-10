@@ -38,13 +38,12 @@ fn parser_reads_only_the_desktop_entry_group() {
     assert_eq!(keys.len(), 1);
 }
 
-/// The app cannot complete a startup sequence (iced 0.14 does not pass the
-/// launcher's activation token to the window), and on GNOME a pending sequence
-/// leaves the busy cursor over the window. See CONTRIBUTING.md.
+/// The launcher passes its startup token only with `StartupNotify=true`; the
+/// app completes the startup sequence with it (`src/activation.rs`).
 #[test]
-fn startup_notify_is_off() {
+fn startup_notify_is_on() {
     let keys = desktop_entry_keys(DESKTOP_ENTRY);
-    assert_eq!(keys.get("StartupNotify"), Some(&"false"));
+    assert_eq!(keys.get("StartupNotify"), Some(&"true"));
 }
 
 #[test]

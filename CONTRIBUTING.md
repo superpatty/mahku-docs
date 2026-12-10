@@ -152,20 +152,21 @@ values to the crate (`MAHKU_STAMP_COMMIT`, `MAHKU_STAMP_DATE` as Unix seconds,
 - `assets/linux/mahku-docs.desktop` is the desktop entry. Check it with
   `desktop-file-validate` after editing. Its basename, `StartupWMClass` and the app id
   set in `src/lib.rs` (`APP_ID`) must stay `mahku-docs`.
-- The desktop entry has `StartupNotify=false` on purpose; `tests/desktop_entry.rs`
-  checks it. With `true`, the launcher starts a startup sequence and passes its token
-  in `XDG_ACTIVATION_TOKEN`. The app never completes the sequence: iced 0.14 builds the
-  winit window attributes itself (`iced_winit::conversion::window_attributes`), and
-  neither `iced::window::Settings` nor its Linux `platform_specific` lets us pass the
-  token to winit's `WindowAttributesExtStartupNotify::with_activation_token`, so winit
-  never sends `xdg_activation_v1.activate`. GNOME (mutter 50) then shows the busy cursor
-  until its 15 s timeout, over our window too: while any sequence is pending it replaces
-  cursor-shape-v1 cursors (which winit uses) with the busy one, and it keeps the
-  replaced cursor until the pointer leaves the window. Turn it back on only when iced
-  passes the activation token through (a window setting, or reading
-  `XDG_ACTIVATION_TOKEN`/`DESKTOP_STARTUP_ID` itself), and check a launch with
-  `WAYLAND_DEBUG=1 gtk-launch mahku-docs` from a temporary install: the trace must show
-  `xdg_activation_v1.activate` with the launcher's token.
+- The desktop entry has `StartupNotify=true`, and the app completes the startup
+  sequence itself (`src/activation.rs`; `tests/desktop_entry.rs` checks the key). The
+  launcher (GNOME Shell) starts a sequence and passes its id in `XDG_ACTIVATION_TOKEN`
+  and `DESKTOP_STARTUP_ID`; until a window is activated with it
+  (`xdg_activation_v1.activate`) or a 15 s timeout passes, mutter shows the busy cursor,
+  over our window too, and the cursor can stay stuck after the timeout until the pointer
+  leaves the window. iced 0.14 builds winit's window attributes without the token
+  (winit only sends the request for `WindowAttributesExtStartupNotify::with_activation_token`),
+  so at startup the app reads the token and sends the request on winit's Wayland
+  connection from `src/activation/wayland.rs`, the crate's only `unsafe` code (the lint
+  is `deny`, allowed in that module alone). Remove that module once iced passes the
+  token to the window itself; watch iced-rs/iced#3317. To check a launch, install to a
+  temporary prefix and run `WAYLAND_DEBUG=1 gtk-launch mahku-docs` with
+  `XDG_DATA_DIRS` pointing at it: the app's trace must show
+  `xdg_activation_v1.activate("<token>", wl_surface#…)`.
 - `assets/linux/mahku-docs.svg` and `.png` are generated from `src/icon.rs`; a test
   fails if they drift. After changing the icon, run `MAHKU_WRITE_ICONS=1 cargo test icon`.
   Shapes are filled with a solid color, a translucent color or a vertical gradient; each
@@ -182,7 +183,9 @@ values to the crate (`MAHKU_STAMP_COMMIT`, `MAHKU_STAMP_DATE` as Unix seconds,
 - `rustfmt.toml` and the lint table in `Cargo.toml` are the source of truth. Clippy
   `pedantic` is on; if you `#[allow]` a lint, add a `reason`.
 - Public items need doc comments (`missing_docs` is on).
-- No `unsafe` (`unsafe_code` is forbidden).
+- No `unsafe` (`unsafe_code` is denied). The one exception is `src/activation/wayland.rs`,
+  which allows it for the module alone; every `unsafe` block there has a `// SAFETY:`
+  comment. Do not add another.
 - Commit messages follow [Conventional Commits](https://www.conventionalcommits.org/):
   `feat: ...`, `fix: ...`, `docs: ...`, `test: ...`, `chore: ...`.
 

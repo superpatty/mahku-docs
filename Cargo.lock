@@ -1866,6 +1866,9 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tiny-skia",
+ "wayland-backend",
+ "wayland-client",
+ "wayland-protocols",
 ]
 
 [[package]]

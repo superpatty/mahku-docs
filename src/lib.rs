@@ -5,6 +5,7 @@
 //! binary is a thin launcher around [`cli::parse`] and [`application`];
 //! everything else lives here so it can be tested without a display.
 
+pub mod activation;
 pub mod app;
 pub mod cli;
 pub mod document;
@@ -31,7 +32,7 @@ pub mod workspace;
 mod test_support;
 
 use iced::window;
-use iced::{Program, Size};
+use iced::{Program, Size, Task};
 
 use crate::app::{App, Message};
 use crate::cli::Options;
@@ -51,13 +52,22 @@ pub const MIN_WINDOW_SIZE: Size = Size::new(480.0, 320.0);
 
 /// Builds the iced application for the given options, ready to `run()`.
 ///
-/// Building does not open a window; only `run()` does.
+/// Building does not open a window; only `run()` does. The launcher's
+/// activation token is read from the environment here, once
+/// ([`activation::token_from_env`]); the first boot activates the main window
+/// with it.
 pub fn application(
     options: Options,
 ) -> iced::Application<impl Program<State = App, Message = Message, Theme = iced::Theme>> {
     let window = window_settings(&options);
+    let token = activation::token_from_env();
 
-    iced::application(move || App::new(&options), App::update, App::view)
+    let boot = move || {
+        let (app, task) = App::new(&options);
+        let activate = activation::startup_task(token.clone());
+        (app, Task::batch([activate, task]))
+    };
+    iced::application(boot, App::update, App::view)
         .title(App::title)
         .subscription(App::subscription)
         .window(window)
