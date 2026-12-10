@@ -43,7 +43,8 @@ else lives in the library so it can be tested without a display.
 | `src/file_io.rs` | Byte-exact text file reading and writing, as functions and iced tasks |
 | `src/session.rs` | Hot exit: the state directory, the lock, `session.json` (atomic writes, corrupt data moved aside), checks against the file on disk, the write debounce (`Writer`) and its timer |
 | `src/platform.rs` | `Platform` trait: file dialogs and opening links (real impl: `rfd`, `open`) |
-| `src/shortcuts.rs` | Keyboard shortcuts and close requests mapped to messages |
+| `src/shortcuts.rs` | Keyboard shortcuts, dropped files and close requests mapped to messages |
+| `src/icon.rs` | The app icon as shapes: written as SVG, rasterized for the window icon and the PNG |
 | `src/window_mode.rs` | Tasks that switch between windowed and fullscreen |
 
 The app follows iced's Elm-style architecture. `App::update` must not perform side
@@ -89,8 +90,23 @@ process, because PDFium can only be loaded once per process.
   **fail** with a message that says to run the script; they do not skip. A silent skip
   would hide the lost coverage and let PDF rendering break unnoticed. CI runs the script
   on Linux, macOS and Windows before the tests.
-- `MAHKU_SNAPSHOT_DIR=dir cargo test snapshot_of_a_real_pdf` writes the headless
-  snapshot of the PDF screen to `dir/pdf-tiny-skia.png` for a visual check.
+- `MAHKU_SNAPSHOT_DIR=dir cargo test snapshot_of` writes headless snapshots of the
+  Markdown split view and the PDF screen to `dir/markdown-tiny-skia.png` and
+  `dir/pdf-tiny-skia.png`, for a visual check. They are the README screenshots in
+  `docs/screenshots/`.
+
+## Packaging files
+
+- `assets/linux/mahku-docs.desktop` is the desktop entry. Check it with
+  `desktop-file-validate` after editing. Its basename, `StartupWMClass` and the app id
+  set in `src/lib.rs` (`APP_ID`) must stay `mahku-docs`.
+- `assets/linux/mahku-docs.svg` and `.png` are generated from `src/icon.rs`; a test
+  fails if they drift. After changing the icon, run `MAHKU_WRITE_ICONS=1 cargo test icon`.
+- `scripts/install-linux.sh` installs per user. Try it with
+  `--prefix "$(mktemp -d)"`, never against your real home directory while testing.
+- `THIRD-PARTY-NOTICES.md` is maintained by hand; `docs/licenses/` holds generated
+  lists (each file says how it was made). Review them when dependencies or the PDFium
+  release change.
 
 ## Style
 

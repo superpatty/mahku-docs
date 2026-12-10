@@ -1,51 +1,224 @@
 # Mahku Docs
 
-A native desktop app for viewing documents, written in Rust with [iced](https://iced.rs).
+A native desktop app for Markdown and PDF documents, written in Rust with
+[iced](https://iced.rs).
 
 - **Markdown** opens in a split view: editor on the left, live preview on the right.
 - **PDF** opens read-only in a page viewer rendered with [PDFium](https://pdfium.googlesource.com/pdfium/).
-- Windowed or fullscreen.
+- Unsaved work survives closing the window ([hot exit](#hot-exit)).
 
-Runs on Linux, macOS and Windows. Developed and tested first on Ubuntu (Wayland/GNOME).
+Runs on Linux, macOS and Windows. Developed and tested first on Ubuntu 26.04
+(Wayland/GNOME). The app makes no network requests of its own and collects nothing.
+
+![Markdown split view: editor on the left, rendered preview on the right](docs/screenshots/markdown.png)
+
+## Contents
+
+- [Features](#features)
+- [Install](#install)
+- [Run](#run)
+- [Keyboard shortcuts](#keyboard-shortcuts)
+- [PDF support](#pdf-support)
+- [Hot exit](#hot-exit)
+- [Known limitations](#known-limitations)
+- [Screenshots](#screenshots)
+- [Development](#development)
+- [License](#license)
 
 ## Features
 
-- Open Markdown and PDF files from the command line or with Ctrl+O (native file
-  dialog; on Linux it uses the XDG desktop portal). Other files show a placeholder.
+Markdown:
+
 - Editor and preview side by side with a draggable divider, or either one alone.
 - The preview re-renders on every keystroke: CommonMark plus GFM tables,
   strikethrough and task lists; fenced code blocks are syntax highlighted.
 - Links in the preview open in the system browser (relative links open the file with
   its default program).
-- New, Save and Save As. Unsaved changes show as `*` in the window title and
+- New, Open, Save and Save As. Unsaved changes show as `*` in the window title and
   "Modified" in the toolbar. New and Open ask before replacing a document with unsaved
   changes (save, discard or cancel).
-- Hot exit: closing the window never loses unsaved work and does not ask. The next
-  start brings the document back, unsaved changes and all. See [Hot exit](#hot-exit).
 - Files are saved byte for byte: line endings (`\n`, `\r\n`, `\r`), a byte-order mark
   and the presence or absence of a final newline are kept. New lines typed with Enter
   are `\n`. Files must be UTF-8; anything else is refused with an error rather than
   converted.
-- File errors (missing file, permission denied, invalid UTF-8) show in an error bar.
+- Recognized extensions: `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`.
 
-PDF viewer:
+PDF:
 
-- Pages scroll continuously, top to bottom. The toolbar shows "Page N of M" (the page
-  at the top of the view), Previous / Next, the zoom level, zoom out / zoom in, and
-  Fit width. New and Open work as usual; PDFs cannot be edited or saved.
+- Pages scroll continuously. The toolbar shows "Page N of M" (the page at the top of
+  the view), Previous / Next, the zoom level, zoom out / zoom in, and Fit width.
 - Zoom steps from 25% to 500%. Fit width (the default) sizes the widest page to the
   window and follows window resizes. Zooming keeps your place on the current page.
 - Pages render in the background, only around what is on screen, at the screen's scale
   factor so text stays sharp on high-DPI displays. Rendered pages are cached up to
   256 MiB; very large pages are rendered at no more than 4096 x 4096 pixels and scaled.
-- A missing, damaged or non-PDF file shows an error in the viewer. Password-protected
-  PDFs are not supported yet and say so. If PDFium itself cannot be loaded, the viewer
-  says how to get it (see [PDF support](#pdf-support)).
+- A missing, damaged or non-PDF file shows an error in the viewer. If PDFium itself
+  cannot be loaded, the viewer says how to get it (see [PDF support](#pdf-support)).
 
-Preview limitations (iced's Markdown widget): images show their alt text only, raw
-HTML is dropped (inline HTML keeps its text), footnotes and bare `www.` autolinks are
-not supported, in-page `#anchor` links do nothing, and indented code blocks inside
-lists or quotes do not render as code (top-level ones do).
+Everywhere:
+
+- Open files from the command line, with Ctrl+O (native file dialog; on Linux it uses
+  the XDG desktop portal), or by dropping a file on the window. Other file types show a
+  placeholder.
+- A dropped file goes through the same path as Open, including the unsaved-changes
+  prompt. If several files are dropped at once, the first one opens and the rest are
+  ignored (one document per window). See [Known limitations](#known-limitations) for
+  Wayland.
+- Hot exit: closing the window never loses unsaved work and does not ask.
+- Windowed or fullscreen (F11).
+- File errors (missing file, permission denied, invalid UTF-8) show in an error bar.
+
+## Install
+
+There are no prebuilt packages yet. Build from source, or on Linux use the install
+script, which builds and installs in one step.
+
+### Linux: install script
+
+`scripts/install-linux.sh` builds a release binary and installs it for the current user,
+without sudo. It needs what [From source](#from-source) needs, plus `curl` and `tar`.
+
+```sh
+git clone <repository-url> mahku-docs
+cd mahku-docs
+scripts/install-linux.sh
+```
+
+It installs under `~/.local` (change it with `--prefix DIR`):
+
+| Path | What |
+|------|------|
+| `bin/mahku` | The app |
+| `lib/mahku-docs/libpdfium.so` | PDFium, with its `LICENSE`, `licenses/` and `VERSION` |
+| `share/applications/mahku-docs.desktop` | Launcher; offers Mahku Docs for `.md` and `.pdf` files |
+| `share/icons/hicolor/scalable/apps/mahku-docs.svg` and `256x256/apps/mahku-docs.png` | App icon |
+| `share/doc/mahku-docs/` | README, changelog, licenses and third-party notices |
+
+The script downloads PDFium with `scripts/fetch-pdfium.sh` if it is not there yet
+(checksum-verified, see [PDF support](#pdf-support)) and refreshes the desktop database
+when `update-desktop-database` is installed. The launcher starts the installed binary by
+its full path, so it works even before `~/.local/bin` is on your `PATH`.
+
+To make Mahku Docs the default app for Markdown or PDF files, use your desktop's
+"Open With" settings, or:
+
+```sh
+xdg-mime default mahku-docs.desktop text/markdown application/pdf
+```
+
+Other options: `--no-build` installs the existing `target/release/mahku`;
+`--uninstall` removes everything listed above (pass the same `--prefix`). Uninstalling
+leaves the [hot-exit data](#hot-exit) alone.
+
+The script supports Linux x86_64, the Linux platform with a pinned PDFium build.
+
+### From source
+
+You need a recent stable Rust toolchain (edition 2024, via [rustup](https://rustup.rs))
+and a C linker (on Ubuntu: `sudo apt install build-essential`). No other development
+packages are needed: the Wayland, X11 and xkbcommon libraries are loaded at runtime from
+the desktop.
+
+```sh
+scripts/fetch-pdfium.sh      # PDFium for the PDF viewer (see PDF support)
+cargo build --release
+```
+
+The binary is `target/release/mahku`. A release build does not look in `vendor/`; it
+finds PDFium next to the binary or in `lib/mahku-docs/` beside the binary's directory
+(see [PDF support](#pdf-support)). To run it from the build directory, copy the library
+next to it:
+
+```sh
+cp vendor/pdfium/lib/libpdfium.so target/release/     # Linux
+cp vendor/pdfium/lib/libpdfium.dylib target/release/  # macOS
+cp vendor/pdfium/bin/pdfium.dll target/release/       # Windows
+```
+
+Debug builds (`cargo run`) find `vendor/pdfium/` on their own.
+
+## Run
+
+```sh
+mahku                     # empty window, or the document kept by hot exit
+mahku notes.md            # open a Markdown file
+mahku --fullscreen paper.pdf
+```
+
+```text
+Usage: mahku [OPTIONS] [FILE]
+
+Arguments:
+  [FILE]  Markdown (.md) or PDF (.pdf) document to open
+
+Options:
+  -f, --fullscreen  Start in fullscreen mode
+  -h, --help        Print help
+  -V, --version     Print version
+```
+
+`mahku --help` also lists the keyboard shortcuts.
+
+## Keyboard shortcuts
+
+On macOS, use Cmd instead of Ctrl.
+
+| Key | Action |
+|-----|--------|
+| Ctrl+N | New Markdown document |
+| Ctrl+O | Open a file |
+| Ctrl+S | Save |
+| Ctrl+Shift+S | Save As |
+| Ctrl+E | Cycle the view: split, editor only, preview only |
+| Page Down / Page Up | Next / previous PDF page |
+| Home / End | First / last PDF page |
+| Down / Up | Scroll the PDF down / up a little |
+| Ctrl+= or Ctrl++ (with or without Shift) | Zoom the PDF in |
+| Ctrl+- | Zoom the PDF out |
+| Ctrl+0 | Fit the PDF page width to the window |
+| F11 | Toggle fullscreen |
+| Esc | Leave fullscreen, or cancel the unsaved-changes prompt |
+
+The Ctrl shortcuts and F11 work while the editor has focus. Page Down/Up, Home/End,
+Down/Up and Esc go to the editor first when it has focus (they move the cursor; Esc
+releases focus) and act on the window otherwise. Holding a key down does not repeat a
+shortcut.
+
+Closing the window keeps unsaved work for the next start (see [Hot exit](#hot-exit)).
+
+## PDF support
+
+PDFs are rendered with PDFium, Google's PDF library (also used by Chromium). It is not
+compiled into Mahku Docs: the app loads the shared library (`libpdfium.so`,
+`libpdfium.dylib` or `pdfium.dll`) at runtime, the first time you open a PDF. Markdown
+works without it.
+
+Get it with the fetch script, which downloads a prebuilt library from
+[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) (the release is
+pinned in the script and its SHA-256 is checked) into `vendor/pdfium/`:
+
+```sh
+scripts/fetch-pdfium.sh      # Linux x64, macOS arm64/x64, Windows x64 (Git Bash)
+```
+
+`vendor/` is gitignored. The app looks for the library in this order and uses the first
+one that loads:
+
+1. `MAHKU_PDFIUM_LIB`: the path of the library file, or of a directory containing it.
+2. The directory of the `mahku` executable.
+3. `lib/mahku-docs/` under the executable's prefix: for `~/.local/bin/mahku`, that is
+   `~/.local/lib/mahku-docs/`. The install script puts it here.
+4. `vendor/pdfium/` in the source tree (debug builds only), where the fetch script puts
+   it.
+5. The system library search path (`LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `PATH`, ...).
+
+If none loads, opening a PDF shows an error that lists every location tried.
+
+Shipping PDFium with a build: the library is licensed separately from Mahku Docs (PDFium
+is BSD-3-Clause and includes FreeType, ICU, libjpeg-turbo, libpng, zlib, OpenJPEG,
+Little CMS, Abseil and others). Ship `vendor/pdfium/LICENSE` and `vendor/pdfium/licenses/`
+with the library, as the install script does. See
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
 
 ## Hot exit
 
@@ -95,102 +268,63 @@ rm -r ~/.local/state/mahku-docs
 Privacy: the kept copy is plain text on your disk, readable by your user only. Nothing
 leaves the machine.
 
-## Build and run
+## Known limitations
 
-You need a recent stable Rust toolchain (edition 2024).
+- **Drag and drop does not work on native Wayland** (GNOME and KDE Wayland sessions).
+  The windowing library, winit 0.30, does not deliver drops there. It works on X11,
+  macOS and Windows. On Wayland, open files with Ctrl+O, the command line or the file
+  manager's "Open With", or run through XWayland with `WAYLAND_DISPLAY= mahku` (the
+  window may look blurry with fractional scaling).
+- **Window icon on Wayland.** GNOME takes the icon from the installed desktop entry
+  (matched by the app id `mahku-docs`). Run without installing, the window shows a
+  generic icon there.
+- **PDFs are view-only.** No text selection, search, annotations, forms or outline.
+  Password-protected PDFs are not supported yet and say so.
+- **Markdown preview** (iced's Markdown widget): images show their alt text only, raw
+  HTML is dropped (inline HTML keeps its text), footnotes and bare `www.` autolinks are
+  not supported, in-page `#anchor` links do nothing, and indented code blocks inside
+  lists or quotes do not render as code (top-level ones do).
+- **One document per window**, no tabs. Text files must be UTF-8.
+- **Windows: a console window** opens next to the app window. Hiding it
+  (`windows_subsystem = "windows"`) would also make `mahku --help` and `--version` print
+  nothing in a terminal, and reattaching to the terminal's console needs `unsafe` Win32
+  calls, which this project does not allow.
+- **macOS and Windows** are built and tested in CI only, not yet by hand. The install
+  script is Linux-only.
 
-```sh
-scripts/fetch-pdfium.sh              # PDFium for the PDF viewer (see PDF support)
-cargo build --release
-cp vendor/pdfium/lib/libpdfium.so target/release/   # release builds look next to the binary
-target/release/mahku                 # empty window
-target/release/mahku notes.md        # open a Markdown file
-target/release/mahku --fullscreen paper.pdf
-```
+## Screenshots
 
-The `cp` line is for Linux; on macOS copy `vendor/pdfium/lib/libpdfium.dylib`, on Windows
-`vendor/pdfium/bin/pdfium.dll`. Debug builds (`cargo run`) find `vendor/pdfium/` on their
-own.
+Markdown, split view (the same as the image at the top):
 
-## Usage
+![Markdown split view](docs/screenshots/markdown.png)
 
-```text
-Usage: mahku [OPTIONS] [FILE]
+PDF viewer, showing the test fixture:
 
-Arguments:
-  [FILE]  Markdown (.md) or PDF (.pdf) document to open
+![PDF viewer showing page 1 of 3](docs/screenshots/pdf.png)
 
-Options:
-  -f, --fullscreen  Start in fullscreen mode
-  -h, --help        Print help
-  -V, --version     Print version
-```
-
-Markdown extensions recognized: `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`.
-
-| Key | Action |
-|-----|--------|
-| Ctrl+N | New Markdown document |
-| Ctrl+O | Open a file |
-| Ctrl+S | Save |
-| Ctrl+Shift+S | Save As |
-| Ctrl+E | Cycle view: split, editor only, preview only |
-| Page Down / Page Up | Next / previous PDF page |
-| Home / End | First / last PDF page |
-| Ctrl+= (or Ctrl++) | Zoom the PDF in |
-| Ctrl+- | Zoom the PDF out |
-| Ctrl+0 | Fit the PDF page width to the window |
-| F11 | Toggle fullscreen (also while typing in the editor) |
-| Esc | Leave fullscreen, or cancel the unsaved-changes prompt |
-
-Closing the window keeps unsaved work for the next start (see [Hot exit](#hot-exit)).
-
-On macOS, use Cmd instead of Ctrl.
-
-## PDF support
-
-PDFs are rendered with PDFium, Google's PDF library (also used by Chromium). It is not
-compiled into Mahku Docs: the app loads the shared library (`libpdfium.so`,
-`libpdfium.dylib` or `pdfium.dll`) at runtime, the first time you open a PDF. Markdown
-works without it.
-
-Get it with the fetch script, which downloads a prebuilt library from
-[bblanchon/pdfium-binaries](https://github.com/bblanchon/pdfium-binaries) (the release is
-pinned in the script and its SHA-256 is checked) into `vendor/pdfium/`:
+These are headless renders made by the test suite with iced's tiny-skia renderer, so
+they use the system's fonts and have no window decorations. Regenerate them with:
 
 ```sh
-scripts/fetch-pdfium.sh            # Linux x64, macOS arm64/x64, Windows x64 (Git Bash)
+MAHKU_SNAPSHOT_DIR=/tmp/shots cargo test snapshot_of
+cp /tmp/shots/markdown-tiny-skia.png docs/screenshots/markdown.png
+cp /tmp/shots/pdf-tiny-skia.png docs/screenshots/pdf.png
 ```
-
-`vendor/` is gitignored. The app looks for the library in this order and uses the first
-one that loads:
-
-1. `MAHKU_PDFIUM_LIB`: the path of the library file, or of a directory containing it.
-2. The directory of the `mahku` executable. Put the library here when you install or
-   ship a release build, e.g. `cp vendor/pdfium/lib/libpdfium.so target/release/`.
-3. `vendor/pdfium/` in the source tree (debug builds only), where the script puts it.
-4. The system library search path (`LD_LIBRARY_PATH`, `DYLD_LIBRARY_PATH`, `PATH`, ...).
-
-If none loads, opening a PDF shows an error that lists every location tried.
-
-Shipping PDFium with a build: the library is licensed separately from Mahku Docs
-(BSD-style, see `vendor/pdfium/LICENSE` and the third-party notices in
-`vendor/pdfium/licenses/`, which include FreeType, ICU, libjpeg-turbo, libpng, zlib,
-OpenJPEG, Little CMS and Abseil). Include those files next to the library.
 
 ## Development
 
 ```sh
+scripts/fetch-pdfium.sh      # once: the PDF tests render with the real PDFium
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-scripts/coverage.sh      # fails under 95% line coverage
+scripts/coverage.sh          # fails under 95% line coverage
 ```
 
 Tests run headless; no display server is needed, and they never touch your real state
-directory (hot-exit tests use temporary directories). The PDF rendering tests need PDFium:
-run `scripts/fetch-pdfium.sh` once first. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
-code layout and the coverage rules.
+directory (hot-exit tests use temporary directories). See
+[CONTRIBUTING.md](CONTRIBUTING.md) for the code layout and the coverage rules, and
+[CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ## License
 
@@ -205,3 +339,7 @@ at your option.
 Unless you explicitly state otherwise, any contribution intentionally submitted for
 inclusion in the work by you, as defined in the Apache-2.0 license, shall be dual
 licensed as above, without any additional terms or conditions.
+
+Binary builds contain third-party code and data under other permissive licenses, and
+PDFium ships next to the binary under its own; see
+[THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
