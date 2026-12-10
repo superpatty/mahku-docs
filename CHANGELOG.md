@@ -1,0 +1,37 @@
+# Changelog
+
+All notable changes to Mahku Docs are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this
+project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [0.1.0] - Unreleased
+
+First version. Nothing has been published yet.
+
+### Added
+
+- Native desktop app (`mahku`) built with iced 0.14, for Linux, macOS and Windows;
+  developed and tested first on Ubuntu 26.04 (Wayland/GNOME).
+- Markdown editor with a live preview side by side, a draggable divider, and editor-only
+  and preview-only views (Ctrl+E). CommonMark plus GFM tables, strikethrough and task
+  lists; syntax-highlighted fenced code blocks; links open in the system browser.
+- New, Open (native file dialog, XDG portal on Linux), Save and Save As. Files are saved
+  byte for byte (line endings, BOM, final newline kept). An unsaved-changes prompt guards
+  New and Open.
+- Read-only PDF viewer rendered with PDFium, loaded at runtime: continuous scrolling,
+  page navigation (Page Up/Down, Home/End, arrow keys), zoom from 25% to 500% and fit
+  width, background rendering at the screen's scale factor with a bounded page cache.
+- Hot exit: closing the window keeps unsaved work, without asking, and the next start
+  restores it. Handles files changed on disk, a second running instance, and damaged
+  state.
+- Fullscreen and windowed modes (F11, Esc, `--fullscreen`).
+- Drag and drop: dropping a file on the window opens it like Open, including the
+  unsaved-changes prompt. Only the first file of a multi-file drop opens. Works on
+  X11, macOS and Windows; winit 0.30 does not deliver drops on native Wayland.
+- Linux desktop integration: a `.desktop` entry for Markdown and PDF files, an app icon
+  (SVG and PNG) and the window icon.
+- `scripts/install-linux.sh`: per-user install without sudo (`--prefix`, `--uninstall`).
+  An installed `mahku` finds PDFium in `<prefix>/lib/mahku-docs/`.
+- `scripts/fetch-pdfium.sh`: downloads a pinned, checksum-verified PDFium build.
+- Third-party notices for PDFium, Rust crates and the bundled syntax definitions.
