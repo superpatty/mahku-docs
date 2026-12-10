@@ -89,14 +89,15 @@ impl Platform for System {
     }
 }
 
-#[cfg(test)]
+// Linux only: the dialog futures are lazy there, so the test can build them
+// without showing anything.
+#[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
 
     /// Building the real requests must not panic or block. The futures are
     /// lazy on Linux (nothing is shown until they are polled), so they are
     /// dropped unpolled: no dialog opens and no browser starts.
-    #[cfg(target_os = "linux")]
     #[test]
     fn system_requests_are_lazy() {
         let system = System;

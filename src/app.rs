@@ -479,9 +479,9 @@ impl Sidebar {
             folder: self.folder.as_ref().map(|folder| folder.root().to_owned()),
             expanded: self
                 .folder
-                .as_ref()
-                .map(|folder| folder.expanded().map(Path::to_owned).collect())
-                .unwrap_or_default(),
+                .iter()
+                .flat_map(|folder| folder.expanded().map(Path::to_owned))
+                .collect(),
             collapsed: self.collapsed,
             width: self.width,
         }

@@ -139,16 +139,16 @@ fn default_width() -> f32 {
 fn encode(state: &SidebarState) -> Vec<u8> {
     let folder = state.folder.as_deref();
     let expanded = folder
-        .map(|root| {
+        .into_iter()
+        .flat_map(|root| {
             state
                 .expanded
                 .iter()
-                .filter_map(|path| path.strip_prefix(root).ok())
+                .filter_map(move |path| path.strip_prefix(root).ok())
                 .filter(|relative| !relative.as_os_str().is_empty())
                 .filter_map(StoredPath::of)
-                .collect()
         })
-        .unwrap_or_default();
+        .collect();
     let file = FolderFile {
         format: FORMAT,
         folder: folder.and_then(StoredPath::of),
