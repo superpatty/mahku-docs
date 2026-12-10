@@ -1,13 +1,17 @@
 //! Mahku Docs: a native desktop document viewer.
 //!
 //! Markdown documents open in a split view (editor and live preview); PDF
-//! documents open read-only. The `mahku` binary is a thin launcher around
+//! documents open read-only (the PDF viewer is not implemented yet). The `mahku` binary is a thin launcher around
 //! [`cli::parse`] and [`application`]; everything else lives here so it can
 //! be tested without a display.
 
 pub mod app;
 pub mod cli;
 pub mod document;
+pub mod file_io;
+pub mod markdown_doc;
+pub mod platform;
+pub mod preview;
 pub mod shortcuts;
 pub mod view;
 pub mod window_mode;
@@ -55,6 +59,8 @@ pub fn window_settings(options: &Options) -> window::Settings {
         size: DEFAULT_WINDOW_SIZE,
         min_size: Some(MIN_WINDOW_SIZE),
         fullscreen: options.fullscreen,
+        // Close requests reach `App::update`, which guards unsaved changes.
+        exit_on_close_request: false,
         ..window::Settings::default()
     };
     set_platform_specific(&mut settings);
@@ -91,6 +97,8 @@ mod tests {
         assert_eq!(window.size, DEFAULT_WINDOW_SIZE);
         assert_eq!(window.min_size, Some(MIN_WINDOW_SIZE));
 
+        assert!(!window.exit_on_close_request, "close requests are guarded");
+
         let (state, task) = Program::boot(&app);
         assert!(!state.is_fullscreen());
         assert_eq!(task.units(), 0);
@@ -112,17 +120,17 @@ mod tests {
 
     #[test]
     fn program_wires_title_update_view_and_subscription() {
-        let app = application(options(false, Some("guide.md")));
+        let app = application(options(false, Some("guide.pdf")));
         let (mut state, _) = Program::boot(&app);
         let id = window::Id::unique();
 
-        assert_eq!(Program::title(&app, &state, id), "guide.md - Mahku Docs");
+        assert_eq!(Program::title(&app, &state, id), "guide.pdf - Mahku Docs");
 
         let _subscription = Program::subscription(&app, &state);
 
         {
             let mut ui = simulator(Program::view(&app, &state, id));
-            assert!(ui.find("guide.md").is_ok());
+            assert!(ui.find("guide.pdf").is_ok());
         }
 
         let fake = FakeWindow::new(Mode::Windowed);

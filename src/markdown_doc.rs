@@ -1,0 +1,256 @@
+//! An open Markdown document: editor buffer, saved baseline and preview.
+//!
+//! The document is dirty when the editor text differs from the text last
+//! loaded or saved, so undoing every change makes it clean again.
+//!
+//! The editor keeps each line's original ending (`\n`, `\r\n` or `\r`) and
+//! the presence or absence of a final newline, so text that was loaded and
+//! not edited is saved byte for byte. New line breaks typed with Enter are
+//! always `\n`, even in a file that otherwise uses `\r\n`.
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use iced::widget::{markdown, text_editor};
+
+use crate::preview;
+
+/// Identifies one document for the lifetime of the process, so results of
+/// background work (a save, a dialog) are applied only to the document that
+/// started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DocId(u64);
+
+impl DocId {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+/// The name shown for a document that has never been saved.
+pub const UNTITLED: &str = "Untitled";
+
+/// The file name suggested when saving an untitled document.
+pub const UNTITLED_FILE_NAME: &str = "Untitled.md";
+
+/// An open Markdown document.
+#[derive(Debug)]
+pub struct MarkdownDoc {
+    id: DocId,
+    path: Option<PathBuf>,
+    content: text_editor::Content,
+    text: String,
+    saved: String,
+    preview: markdown::Content,
+}
+
+impl MarkdownDoc {
+    /// A new, empty, never-saved document.
+    #[must_use]
+    pub fn untitled() -> Self {
+        Self::with_text(None, String::new())
+    }
+
+    /// A document loaded from `path` with the file's `text`.
+    #[must_use]
+    pub fn from_file(path: PathBuf, text: String) -> Self {
+        Self::with_text(Some(path), text)
+    }
+
+    fn with_text(path: Option<PathBuf>, text: String) -> Self {
+        Self {
+            id: DocId::next(),
+            path,
+            content: text_editor::Content::with_text(&text),
+            preview: preview::parse(&text),
+            saved: text.clone(),
+            text,
+        }
+    }
+
+    /// This document's identity.
+    #[must_use]
+    pub fn id(&self) -> DocId {
+        self.id
+    }
+
+    /// Where the document is saved, if it has been.
+    #[must_use]
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    /// The directory of the document's file, if it has one.
+    #[must_use]
+    pub fn directory(&self) -> Option<&Path> {
+        self.path().and_then(Path::parent)
+    }
+
+    /// The file name for display, or [`UNTITLED`].
+    #[must_use]
+    pub fn display_name(&self) -> String {
+        self.path().map_or_else(
+            || UNTITLED.to_owned(),
+            |path| crate::document::Document::new(path).display_name(),
+        )
+    }
+
+    /// The file name to suggest in a Save As dialog.
+    #[must_use]
+    pub fn suggested_file_name(&self) -> String {
+        if self.path.is_some() {
+            self.display_name()
+        } else {
+            UNTITLED_FILE_NAME.to_owned()
+        }
+    }
+
+    /// The editor buffer.
+    #[must_use]
+    pub fn content(&self) -> &text_editor::Content {
+        &self.content
+    }
+
+    /// The current text.
+    #[must_use]
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    /// The parsed preview of the current text.
+    #[must_use]
+    pub fn preview(&self) -> &[markdown::Item] {
+        self.preview.items()
+    }
+
+    /// Whether the text differs from what was last loaded or saved.
+    #[must_use]
+    pub fn is_dirty(&self) -> bool {
+        self.text != self.saved
+    }
+
+    /// Applies an editor action. Edits update the text and re-render the
+    /// preview immediately.
+    pub fn perform(&mut self, action: text_editor::Action) {
+        let is_edit = action.is_edit();
+        self.content.perform(action);
+
+        if is_edit {
+            self.text = self.content.text();
+            self.preview = preview::parse(&self.text);
+        }
+    }
+
+    /// Records that `text` was written to `path`.
+    ///
+    /// The document stays dirty if it was edited after `text` was captured.
+    pub fn mark_saved(&mut self, path: PathBuf, text: String) {
+        self.path = Some(path);
+        self.saved = text;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::preview::plain_text;
+    use text_editor::{Action, Edit, Motion};
+
+    fn type_text(doc: &mut MarkdownDoc, text: &str) {
+        for c in text.chars() {
+            let edit = if c == '\n' {
+                Edit::Enter
+            } else {
+                Edit::Insert(c)
+            };
+            doc.perform(Action::Edit(edit));
+        }
+    }
+
+    #[test]
+    fn untitled_is_empty_and_clean() {
+        let doc = MarkdownDoc::untitled();
+        assert_eq!(doc.text(), "");
+        assert!(!doc.is_dirty());
+        assert!(doc.path().is_none());
+        assert!(doc.directory().is_none());
+        assert_eq!(doc.display_name(), UNTITLED);
+        assert_eq!(doc.suggested_file_name(), UNTITLED_FILE_NAME);
+        assert!(doc.preview().is_empty());
+        assert!(doc.content().is_empty());
+    }
+
+    #[test]
+    fn loaded_document_is_clean_and_previewed() {
+        let doc = MarkdownDoc::from_file("/notes/todo.md".into(), "# Todo\n".into());
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.display_name(), "todo.md");
+        assert_eq!(doc.suggested_file_name(), "todo.md");
+        assert_eq!(doc.directory(), Some(Path::new("/notes")));
+        assert_eq!(plain_text(doc.preview()), "Todo");
+    }
+
+    #[test]
+    fn each_document_has_its_own_id() {
+        assert_ne!(MarkdownDoc::untitled().id(), MarkdownDoc::untitled().id());
+    }
+
+    #[test]
+    fn typing_updates_text_preview_and_dirty_state() {
+        let mut doc = MarkdownDoc::untitled();
+        type_text(&mut doc, "# Hello\n\n- item");
+        assert_eq!(doc.text(), "# Hello\n\n- item");
+        assert!(doc.is_dirty());
+        assert_eq!(plain_text(doc.preview()), "Hello\nitem");
+    }
+
+    #[test]
+    fn non_edit_actions_change_nothing() {
+        let mut doc = MarkdownDoc::from_file("a.md".into(), "abc".into());
+        doc.perform(Action::Move(Motion::DocumentEnd));
+        doc.perform(Action::SelectAll);
+        assert!(!doc.is_dirty());
+        assert_eq!(doc.text(), "abc");
+    }
+
+    #[test]
+    fn undoing_an_edit_makes_the_document_clean_again() {
+        let mut doc = MarkdownDoc::from_file("a.md".into(), "abc".into());
+        doc.perform(Action::Move(Motion::DocumentEnd));
+        type_text(&mut doc, "d");
+        assert!(doc.is_dirty());
+        doc.perform(Action::Edit(Edit::Backspace));
+        assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn line_endings_survive_editing_elsewhere() {
+        let original = "one\r\ntwo\rthree\n\n";
+        let mut doc = MarkdownDoc::from_file("a.md".into(), original.into());
+        assert_eq!(doc.content().text(), original);
+
+        // Typing at the start keeps every existing line ending.
+        type_text(&mut doc, "x");
+        assert_eq!(doc.text(), "xone\r\ntwo\rthree\n\n");
+        doc.perform(Action::Edit(Edit::Backspace));
+        assert_eq!(doc.text(), original);
+        assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn mark_saved_sets_path_and_baseline() {
+        let mut doc = MarkdownDoc::untitled();
+        type_text(&mut doc, "draft");
+        let snapshot = doc.text().to_owned();
+        type_text(&mut doc, "!");
+
+        doc.mark_saved("/tmp/draft.md".into(), snapshot);
+        assert_eq!(doc.path(), Some(Path::new("/tmp/draft.md")));
+        assert!(doc.is_dirty(), "edits after the snapshot are still unsaved");
+
+        let current = doc.text().to_owned();
+        doc.mark_saved("/tmp/draft.md".into(), current);
+        assert!(!doc.is_dirty());
+    }
+}

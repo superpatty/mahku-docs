@@ -1,0 +1,97 @@
+//! The seam between the application and the desktop: file dialogs and
+//! opening links in other programs.
+//!
+//! [`App`](crate::app::App) talks to the desktop only through the [`Platform`]
+//! trait and turns the returned futures into iced tasks. The real
+//! implementation, [`System`], shows native dialogs with `rfd` (the XDG
+//! desktop portal on Linux, so no GTK libraries are needed) and opens links
+//! with the `open` crate. Tests substitute a fake, so update logic runs
+//! without a display, a portal or a browser.
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+
+use crate::document::{MARKDOWN_EXTENSIONS, PDF_EXTENSIONS};
+
+/// A boxed future that can run on iced's executor.
+pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
+
+/// Desktop services the application needs.
+pub trait Platform {
+    /// Asks the user for a document to open; `None` if they cancel.
+    fn pick_file_to_open(&self) -> BoxFuture<Option<PathBuf>>;
+
+    /// Asks the user where to save a document; `None` if they cancel.
+    ///
+    /// `file_name` and `directory` pre-fill the dialog.
+    fn pick_save_path(
+        &self,
+        file_name: &str,
+        directory: Option<&Path>,
+    ) -> BoxFuture<Option<PathBuf>>;
+
+    /// Opens a URL or file path with the system's default program.
+    fn open(&self, target: &str) -> BoxFuture<Result<(), String>>;
+}
+
+/// The real desktop: native file dialogs and the system URL handler.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct System;
+
+impl Platform for System {
+    fn pick_file_to_open(&self) -> BoxFuture<Option<PathBuf>> {
+        let documents: Vec<&str> = MARKDOWN_EXTENSIONS
+            .iter()
+            .chain(PDF_EXTENSIONS)
+            .copied()
+            .collect();
+        let picked = rfd::AsyncFileDialog::new()
+            .set_title("Open document")
+            .add_filter("Markdown and PDF", &documents)
+            .add_filter("Markdown", MARKDOWN_EXTENSIONS)
+            .add_filter("PDF", PDF_EXTENSIONS)
+            .add_filter("All files", &["*"])
+            .pick_file();
+        Box::pin(async move { picked.await.map(|file| file.path().to_owned()) })
+    }
+
+    fn pick_save_path(
+        &self,
+        file_name: &str,
+        directory: Option<&Path>,
+    ) -> BoxFuture<Option<PathBuf>> {
+        let mut dialog = rfd::AsyncFileDialog::new()
+            .set_title("Save Markdown document")
+            .set_file_name(file_name)
+            .add_filter("Markdown", MARKDOWN_EXTENSIONS);
+        if let Some(directory) = directory {
+            dialog = dialog.set_directory(directory);
+        }
+        let picked = dialog.save_file();
+        Box::pin(async move { picked.await.map(|file| file.path().to_owned()) })
+    }
+
+    fn open(&self, target: &str) -> BoxFuture<Result<(), String>> {
+        let target = target.to_owned();
+        Box::pin(async move { open::that_detached(&target).map_err(|error| error.to_string()) })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Building the real requests must not panic or block. The futures are
+    /// lazy on Linux (nothing is shown until they are polled), so they are
+    /// dropped unpolled: no dialog opens and no browser starts.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn system_requests_are_lazy() {
+        let system = System;
+        drop(system.pick_file_to_open());
+        drop(system.pick_save_path("notes.md", Some(Path::new("/tmp"))));
+        drop(system.pick_save_path("Untitled.md", None));
+        drop(system.open("https://iced.rs"));
+    }
+}

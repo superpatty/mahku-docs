@@ -31,15 +31,20 @@ else lives in the library so it can be tested without a display.
 | `src/lib.rs` | `application()`: wires state, update, view and subscription into an iced app; window settings |
 | `src/cli.rs` | Command-line parsing, `--help` and `--version` text |
 | `src/app.rs` | `App` state, `Message`, `update`, `view`, `subscription` |
-| `src/view.rs` | Rendering: empty state and the per-document view |
+| `src/view.rs` | Rendering: toolbar, prompts, welcome screen, editor/preview split, placeholders |
 | `src/document.rs` | Document paths and their kind (Markdown, PDF, unsupported) |
-| `src/shortcuts.rs` | Keyboard shortcuts mapped to messages |
+| `src/markdown_doc.rs` | An open Markdown document: editor buffer, saved baseline, dirty state, preview |
+| `src/preview.rs` | Markdown preview parsing and settings; where clicked links go |
+| `src/file_io.rs` | Byte-exact text file reading and writing, as functions and iced tasks |
+| `src/platform.rs` | `Platform` trait: file dialogs and opening links (real impl: `rfd`, `open`) |
+| `src/shortcuts.rs` | Keyboard shortcuts and close requests mapped to messages |
 | `src/window_mode.rs` | Tasks that switch between windowed and fullscreen |
 
 The app follows iced's Elm-style architecture. `App::update` must not perform side
 effects directly: return an iced `Task` and let the runtime run it. That keeps update
 logic testable, and the tests in `src/test_support.rs` show how to drive a task against a
-fake window.
+fake window. Dialogs and links go through the `Platform` trait; tests use the
+`FakePlatform` in `src/test_support.rs`, and file I/O is tested against temp files.
 
 ## Tests and coverage
 
