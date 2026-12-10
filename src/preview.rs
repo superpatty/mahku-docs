@@ -107,10 +107,17 @@ fn longest_backtick_run(text: &str) -> usize {
 
 /// Where a link clicked in the preview should be opened, if anywhere.
 ///
-/// - URLs with a scheme (`https:`, `mailto:`, ...) open as they are.
+/// - URLs with a scheme (`https:`, `mailto:`, `file:`, ...) open as they are,
+///   undecoded: the browser or the system's opener reads them.
 /// - In-page anchors (`#section`) and empty links go nowhere.
 /// - Other links are file paths, resolved against `base` (the directory of
 ///   the document) when relative; `None` if relative and there is no base.
+///   A `?query` and a `#fragment` are cut off first (`guide.md#setup` opens
+///   `guide.md`; a link that is only a query goes nowhere), then
+///   percent-escapes are decoded (see `percent_decode`), so `my%20file.md`
+///   opens `my file.md` and `%23` is a `#` in the file name. A decoded `/`
+///   or `\` (`%2F`, `%5C`) is a path character like a typed one; `..` is
+///   allowed. A target that would contain a NUL character goes nowhere.
 #[must_use]
 pub fn link_target(link: &str, base: Option<&Path>) -> Option<String> {
     let link = link.trim();
@@ -121,20 +128,67 @@ pub fn link_target(link: &str, base: Option<&Path>) -> Option<String> {
         return Some(link.to_owned());
     }
 
+    // Split before decoding, so an encoded `#` or `?` stays in the name.
     let path = link.split(['#', '?']).next().unwrap_or(link);
+    if path.is_empty() {
+        return None;
+    }
+    let path = percent_decode(path);
+    if path.contains('\0') {
+        return None;
+    }
     // Links separate folders with `/`. Windows accepts both separators, but
     // joined to a base such as `C:\docs` that gives a mixed `C:\docs\a/b.md`,
     // which some programs that open it do not understand: use `\` throughout.
     let path = if cfg!(windows) {
         Cow::Owned(path.replace('/', "\\"))
     } else {
-        Cow::Borrowed(path)
+        path
     };
     let path = Path::new(path.as_ref());
     if path.is_absolute() {
         Some(path.display().to_string())
     } else {
         base.map(|base| base.join(path).display().to_string())
+    }
+}
+
+/// Decodes the percent-escapes in a link's path (`%20` is a space).
+///
+/// Each `%` followed by two hex digits (either case) becomes that byte. A `%`
+/// without two hex digits after it (`%zz`, a trailing `%`) stays as it is,
+/// and `+` stays a `+`. If the decoded bytes are not UTF-8, the text is
+/// returned undecoded: a file name is taken literally rather than guessed.
+fn percent_decode(text: &str) -> Cow<'_, str> {
+    if !text.contains('%') {
+        return Cow::Borrowed(text);
+    }
+    let bytes = text.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        if byte == b'%'
+            && let Some(high) = bytes.get(index + 1).copied().and_then(hex_digit)
+            && let Some(low) = bytes.get(index + 2).copied().and_then(hex_digit)
+        {
+            decoded.push(high << 4 | low);
+            index += 3;
+        } else {
+            decoded.push(byte);
+            index += 1;
+        }
+    }
+    String::from_utf8(decoded).map_or(Cow::Borrowed(text), Cow::Owned)
+}
+
+/// The value of an ASCII hex digit.
+fn hex_digit(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
     }
 }
 
@@ -316,6 +370,86 @@ mod tests {
         assert_eq!(link_target("intro.md?x=1", None), None);
     }
 
+    #[test]
+    fn percent_escapes_in_file_links_are_decoded() {
+        let base = std::env::temp_dir().join("docs");
+        let names: &[(&str, &str)] = &[
+            // Spaces, UTF-8, hex digits in either case.
+            ("my%20file.md", "my file.md"),
+            ("caf%C3%A9.md", "caf\u{e9}.md"),
+            ("caf%c3%A9.md", "caf\u{e9}.md"),
+            ("%41%62c.md", "Abc.md"),
+            // Malformed escapes stay as written.
+            ("100%.md", "100%.md"),
+            ("a%zz.md", "a%zz.md"),
+            ("a%2.md", "a%2.md"),
+            ("a%2", "a%2"),
+            ("a%", "a%"),
+            ("%%20x.md", "% x.md"),
+            ("a%\u{e9}.md", "a%\u{e9}.md"),
+            // Bytes that are not UTF-8: the whole name is taken literally.
+            ("a%FF%20b.md", "a%FF%20b.md"),
+            ("a%C3.md", "a%C3.md"),
+            // Encoded `#`, `?` and `%` are part of the name, decoded once.
+            ("%23.md", "#.md"),
+            ("what%3F.md", "what?.md"),
+            ("100%25.md", "100%.md"),
+            ("a%2523.md", "a%23.md"),
+            // The query and fragment are cut off before decoding.
+            ("guide.md#install", "guide.md"),
+            ("a%20b.md?x=1#y", "a b.md"),
+            ("a.md#x%20y", "a.md"),
+            ("a.md?q=%23#f", "a.md"),
+            ("a%23b.md#c", "a#b.md"),
+            // `+` is not a space in a path.
+            ("a+b.md", "a+b.md"),
+        ];
+        for &(link, name) in names {
+            assert_eq!(
+                link_target(link, Some(&base)),
+                Some(base.join(name).display().to_string()),
+                "{link}"
+            );
+        }
+
+        // Decoded separators and `..` are path characters like typed ones.
+        let expected = |path: PathBuf| Some(path.display().to_string());
+        assert_eq!(
+            link_target("sub%2Fnotes%20one.md", Some(&base)),
+            expected(base.join("sub").join("notes one.md"))
+        );
+        assert_eq!(
+            link_target("%2E%2E/x.md", Some(&base)),
+            expected(base.join("..").join("x.md"))
+        );
+        let backslash = link_target("sub%5Cx.md", Some(&base));
+        if cfg!(windows) {
+            assert_eq!(backslash, expected(base.join("sub").join("x.md")));
+        } else {
+            assert_eq!(backslash, expected(base.join("sub\\x.md")));
+        }
+    }
+
+    #[test]
+    fn file_links_with_nul_or_only_a_query_go_nowhere() {
+        let base = Some(Path::new("/docs"));
+        for link in ["a%00b.md", "%00", "?x=1", "?a%20b"] {
+            assert_eq!(link_target(link, base), None, "{link}");
+        }
+    }
+
+    #[test]
+    fn urls_keep_their_escapes() {
+        for link in [
+            "https://example.com/a%20b?q=%23#x%20y",
+            "mailto:me%40example.com",
+            "file:///tmp/my%20file.md",
+            "custom+app:a%00b",
+        ] {
+            assert_eq!(link_target(link, None).as_deref(), Some(link));
+        }
+    }
+
     /// Unix paths: `/` starts an absolute path, and a single-letter "scheme"
     /// is just part of a file name. Only true on Unix.
     #[cfg(unix)]
@@ -323,6 +457,15 @@ mod tests {
     fn absolute_paths_and_drive_letters() {
         assert_eq!(
             link_target("/etc/hosts", None).as_deref(),
+            Some("/etc/hosts")
+        );
+        assert_eq!(
+            link_target("/tmp/my%20file.md#top", None).as_deref(),
+            Some("/tmp/my file.md")
+        );
+        // An encoded leading `/` makes the path absolute, as a typed one does.
+        assert_eq!(
+            link_target("%2Fetc%2Fhosts", Some(Path::new("/d"))).as_deref(),
             Some("/etc/hosts")
         );
         // A single-letter "scheme" is a Windows drive, treated as a relative path here.
@@ -356,6 +499,10 @@ mod tests {
             (r"D:\x\y.md", r"D:\x\y.md"),
             ("//server/share/x.md", r"\\server\share\x.md"),
             ("1x:y", r"C:\docs\1x:y"),
+            ("my%20notes/a%2Fb.md#x", r"C:\docs\my notes\a\b.md"),
+            ("sub%5Cx.md", r"C:\docs\sub\x.md"),
+            ("D:/my%20docs/x.md", r"D:\my docs\x.md"),
+            ("%2Ftop/x.md", r"C:\top\x.md"),
         ] {
             assert_eq!(link_target(link, base).as_deref(), Some(expected), "{link}");
         }

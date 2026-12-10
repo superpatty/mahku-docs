@@ -67,6 +67,12 @@ First version. Nothing has been published yet.
 
 ### Fixed
 
+- Percent-encoded file links in the preview open the right file: `[x](my%20notes.md)`
+  opens `my notes.md`, and `%23` and `%3F` are a `#` and `?` in the file name (a plain
+  `#section` or `?query` is still cut off first). Malformed escapes such as `%zz` and
+  escapes that do not decode to UTF-8 are taken literally, `+` stays `+`, and a link
+  that would decode to a NUL character does nothing. URLs with a scheme, `file:`
+  included, are passed to the browser or opener unchanged.
 - Launching from the GNOME launcher no longer leaves the busy cursor over the window
   until the pointer leaves it. The app now completes the launcher's startup
   notification: it activates its window with the token from `XDG_ACTIVATION_TOKEN`

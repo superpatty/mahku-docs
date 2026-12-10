@@ -2858,11 +2858,13 @@ mod tests {
         let _ = send(&mut app, Message::LinkClicked("https://iced.rs".into()));
         let _ = send(&mut app, Message::LinkClicked("other.md".into()));
         let _ = send(&mut app, Message::LinkClicked("#anchor".into()));
+        let _ = send(&mut app, Message::LinkClicked("my%20notes.md#top".into()));
         assert_eq!(
             platform.requests(),
             vec![
                 Request::Open("https://iced.rs".into()),
                 Request::Open(dir.path().join("other.md").display().to_string()),
+                Request::Open(dir.path().join("my notes.md").display().to_string()),
             ]
         );
         assert!(app.error().is_none());

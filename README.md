@@ -37,7 +37,10 @@ Markdown:
 - The preview re-renders on every keystroke: CommonMark plus GFM tables,
   strikethrough and task lists; fenced code blocks are syntax highlighted.
 - Links in the preview open in the system browser (relative links open the file with
-  its default program).
+  its default program). File links may be percent-encoded: `[x](my%20notes.md)` opens
+  `my notes.md`, and a `#section` or `?query` after the file name is ignored
+  (`guide.md#install` opens `guide.md`; write `%23` for a `#` in the name). URLs with a
+  scheme (`https:`, `mailto:`, `file:`) are passed on unchanged.
 - New, Open, Save and Save As. Unsaved changes show as `*` in the window title and
   "Modified" in the toolbar. New and Open ask before replacing a document with unsaved
   changes (save, discard or cancel).
