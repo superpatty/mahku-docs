@@ -1,0 +1,7 @@
+{
+  "database": "dolt",
+  "backend": "dolt",
+  "dolt_mode": "embedded",
+  "dolt_database": "mahku",
+  "project_id": "31bf8d68-04bc-45e0-a625-0ae528e54add"
+}
