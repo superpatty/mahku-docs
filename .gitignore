@@ -21,3 +21,6 @@ lcov.info
 .vscode/
 *.swp
 .DS_Store
+
+# Downloaded PDFium library (scripts/fetch-pdfium.sh)
+/vendor/

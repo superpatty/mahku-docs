@@ -38,6 +38,15 @@ jobs:
       - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      - name: Cache PDFium
+        uses: actions/cache@v4
+        with:
+          path: vendor/pdfium
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-pdfium.sh') }}
+      # The PDF rendering tests need the real library; they fail without it.
+      - name: Fetch PDFium
+        shell: bash
+        run: scripts/fetch-pdfium.sh
       - run: cargo build --all-targets
       - run: cargo test
 
@@ -51,4 +60,11 @@ jobs:
           components: llvm-tools-preview
       - uses: taiki-e/install-action@cargo-llvm-cov
       - uses: Swatinem/rust-cache@v2
+      - name: Cache PDFium
+        uses: actions/cache@v4
+        with:
+          path: vendor/pdfium
+          key: pdfium-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('scripts/fetch-pdfium.sh') }}
+      - name: Fetch PDFium
+        run: scripts/fetch-pdfium.sh
       - run: scripts/coverage.sh
