@@ -147,10 +147,12 @@ Keys (Cmd instead of Ctrl on macOS):
     )
 }
 
-/// The text printed by `--version`.
+/// The text printed by `--version`: the binary name and the
+/// [version of this build](crate::version::full), e.g.
+/// `mahku 0.1.0 (a38949d 2026-12-10)`.
 #[must_use]
 pub fn version() -> String {
-    format!("{BIN_NAME} {}", env!("CARGO_PKG_VERSION"))
+    format!("{BIN_NAME} {}", crate::version::full())
 }
 
 /// The message printed to stderr when the command line is invalid.
@@ -294,6 +296,6 @@ mod tests {
         assert!(help.contains("F11"));
         assert!(help.contains("Ctrl+Shift+S"));
         assert!(help.contains("Ctrl+W                Close the document"));
-        assert_eq!(version(), format!("mahku {}", env!("CARGO_PKG_VERSION")));
+        assert_eq!(version(), format!("mahku {}", crate::version::full()));
     }
 }

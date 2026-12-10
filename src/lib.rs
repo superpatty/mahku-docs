@@ -21,6 +21,7 @@ pub mod preview;
 pub mod session;
 pub mod shortcuts;
 pub mod sidebar;
+pub mod version;
 pub mod view;
 pub mod watcher;
 pub mod window_mode;

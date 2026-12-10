@@ -16,6 +16,9 @@
 # PDFium comes from vendor/pdfium/, which scripts/fetch-pdfium.sh fills (this
 # script runs it; it downloads only if the pinned release is missing).
 #
+# Re-running it upgrades an installation in place: it prints the version it
+# replaces and the version it installs (as `mahku --version` reports them).
+#
 # Uninstalling removes exactly those files. It does not touch the hot-exit
 # state directory ($XDG_STATE_HOME/mahku-docs/, by default
 # ~/.local/state/mahku-docs/), which may hold unsaved work.
@@ -74,6 +77,24 @@ svg_icon="$icons_dir/scalable/apps/$app_id.svg"
 png_icon="$icons_dir/256x256/apps/$app_id.png"
 doc_dir="$prefix/share/doc/$app_id"
 
+# Prints what the mahku binary $1 says its version is, or "unknown" if it
+# does not run (a broken or foreign file). `--version` exits before any
+# window opens and does not touch the hot-exit state.
+version_of() {
+    local output=""
+    if command -v timeout >/dev/null 2>&1; then
+        output="$(timeout 10 "$1" --version 2>/dev/null)" || output=""
+    else
+        output="$("$1" --version 2>/dev/null)" || output=""
+    fi
+    output="${output%%$'\n'*}"
+    if [ -n "$output" ]; then
+        printf '%s\n' "$output"
+    else
+        echo "unknown ($1 --version failed)"
+    fi
+}
+
 # Refreshes the desktop's caches, where the tools exist.
 refresh_caches() {
     if command -v update-desktop-database >/dev/null 2>&1 && [ -d "$apps_dir" ]; then
@@ -122,6 +143,11 @@ fi
 [ -f "$pdfium_dir/lib/libpdfium.so" ] ||
     die "PDFium is missing from $pdfium_dir; run scripts/fetch-pdfium.sh"
 
+# Re-running the script is the upgrade path: say what is being replaced.
+if [ -e "$bin" ]; then
+    echo "Replacing: $(version_of "$bin")"
+fi
+
 install -Dm755 target/release/mahku "$bin"
 
 rm -rf "$lib_dir"
@@ -156,6 +182,7 @@ done
 
 refresh_caches
 
+echo "Installed: $(version_of "$bin")"
 echo "Installed Mahku Docs to $prefix:"
 echo "  $bin"
 echo "  $lib_dir/libpdfium.so"

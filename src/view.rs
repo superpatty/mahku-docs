@@ -6,7 +6,8 @@
 //! hot-exit bars (a restored file changed on disk; a document from the last
 //! session is parked), a notice and the error message. Then the body:
 //!
-//! - no document: says so, with New and Open buttons and how to open a file;
+//! - no document: says so, with New and Open buttons, how to open a file and
+//!   the version of this build;
 //! - Markdown: editor and live preview, side by side with a draggable divider
 //!   (a `pane_grid`), or either one alone;
 //! - PDF: the page viewer ([`pdf_view`](crate::pdf_view)), or a loading or
@@ -422,7 +423,13 @@ fn preview_pane(doc: &MarkdownDoc) -> Element<'_, Message> {
 
 fn empty_state<'a>(folder_open: bool) -> Column<'a, Message> {
     let mut content = column![
-        text(crate::APP_NAME).size(14).style(text::secondary),
+        column![
+            text(crate::APP_NAME).size(14).style(text::secondary),
+            // Which build this is, as `mahku --version` prints it.
+            text(crate::cli::version()).size(11).style(text::secondary),
+        ]
+        .spacing(2)
+        .align_x(Center),
         text(NO_DOCUMENT).size(28),
         row![
             button(text(NEW).size(18))
@@ -510,9 +517,11 @@ mod tests {
         let app = app(None);
         let mut ui = simulator(app.view());
 
+        let version = crate::cli::version();
         for expected in [
             NO_DOCUMENT,
             "Mahku Docs",
+            version.as_str(),
             OPEN_HINT,
             OPEN_EXAMPLE,
             KEYS_HINT,
@@ -562,6 +571,8 @@ mod tests {
         for app in [markdown, app(Some("photo.png"))] {
             let mut ui = simulator(app.view());
             assert!(ui.find(NO_DOCUMENT).is_err());
+            // The version is only on the empty screen.
+            assert!(ui.find(crate::cli::version().as_str()).is_err());
             drop(ui);
             assert_eq!(click(&app, CLOSE), vec![Message::CloseDocument]);
         }
