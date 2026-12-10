@@ -60,7 +60,9 @@ jobs:
         shell: bash
         run: scripts/fetch-pdfium.sh
       - run: cargo build --all-targets
-      - run: cargo test
+      # Run every test binary even if one fails, so a platform's failures
+      # all show up in one run.
+      - run: cargo test --no-fail-fast
 
   coverage:
     name: coverage gate (>= 95% lines)
