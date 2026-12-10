@@ -43,8 +43,15 @@ pub const OPEN: &str = "Open";
 pub const CLOSE: &str = "Close";
 
 /// Text shown in the empty state to explain how to open a file.
+#[cfg(not(target_os = "macos"))]
 pub const OPEN_HINT: &str = "Press Ctrl+N for a new Markdown document, Ctrl+O to open a file or \
      Ctrl+Shift+O to open a folder, or from the command line:";
+
+/// Text shown in the empty state to explain how to open a file. The
+/// shortcuts use Cmd on macOS (`Modifiers::COMMAND`), so the hint says so.
+#[cfg(target_os = "macos")]
+pub const OPEN_HINT: &str = "Press Cmd+N for a new Markdown document, Cmd+O to open a file or \
+     Cmd+Shift+O to open a folder, or from the command line:";
 
 /// Example command shown under [`OPEN_HINT`].
 pub const OPEN_EXAMPLE: &str = "mahku path/to/notes.md";
@@ -532,6 +539,15 @@ mod tests {
             "Save As",
         ] {
             assert!(ui.find(expected).is_ok(), "missing {expected:?}");
+        }
+        // The hint names the key the shortcuts use on this platform.
+        let command = if cfg!(target_os = "macos") {
+            "Cmd"
+        } else {
+            "Ctrl"
+        };
+        for key in ["+N", "+O", "+Shift+O"] {
+            assert!(OPEN_HINT.contains(&format!("{command}{key}")), "{key}");
         }
         for absent in [UNSUPPORTED_HINT, "Split", MODIFIED] {
             assert!(ui.find(absent).is_err(), "unexpected {absent:?}");
