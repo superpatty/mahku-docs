@@ -64,3 +64,12 @@ First version. Nothing has been published yet.
   has an Upgrading section.
 - `scripts/fetch-pdfium.sh`: downloads a pinned, checksum-verified PDFium build.
 - Third-party notices for PDFium, Rust crates and the bundled syntax definitions.
+
+### Fixed
+
+- Launching from the GNOME launcher no longer leaves the busy cursor over the window
+  until the pointer leaves it. The desktop entry now sets `StartupNotify=false`: the app
+  cannot complete a startup sequence yet, because iced 0.14 gives no way to pass the
+  launcher's `XDG_ACTIVATION_TOKEN` to the window, and while a sequence is pending
+  GNOME shows the busy cursor over the app too. Re-run `scripts/install-linux.sh` to
+  install the updated entry.

@@ -152,6 +152,20 @@ values to the crate (`MAHKU_STAMP_COMMIT`, `MAHKU_STAMP_DATE` as Unix seconds,
 - `assets/linux/mahku-docs.desktop` is the desktop entry. Check it with
   `desktop-file-validate` after editing. Its basename, `StartupWMClass` and the app id
   set in `src/lib.rs` (`APP_ID`) must stay `mahku-docs`.
+- The desktop entry has `StartupNotify=false` on purpose; `tests/desktop_entry.rs`
+  checks it. With `true`, the launcher starts a startup sequence and passes its token
+  in `XDG_ACTIVATION_TOKEN`. The app never completes the sequence: iced 0.14 builds the
+  winit window attributes itself (`iced_winit::conversion::window_attributes`), and
+  neither `iced::window::Settings` nor its Linux `platform_specific` lets us pass the
+  token to winit's `WindowAttributesExtStartupNotify::with_activation_token`, so winit
+  never sends `xdg_activation_v1.activate`. GNOME (mutter 50) then shows the busy cursor
+  until its 15 s timeout, over our window too: while any sequence is pending it replaces
+  cursor-shape-v1 cursors (which winit uses) with the busy one, and it keeps the
+  replaced cursor until the pointer leaves the window. Turn it back on only when iced
+  passes the activation token through (a window setting, or reading
+  `XDG_ACTIVATION_TOKEN`/`DESKTOP_STARTUP_ID` itself), and check a launch with
+  `WAYLAND_DEBUG=1 gtk-launch mahku-docs` from a temporary install: the trace must show
+  `xdg_activation_v1.activate` with the launcher's token.
 - `assets/linux/mahku-docs.svg` and `.png` are generated from `src/icon.rs`; a test
   fails if they drift. After changing the icon, run `MAHKU_WRITE_ICONS=1 cargo test icon`.
   Shapes are filled with a solid color, a translucent color or a vertical gradient; each
