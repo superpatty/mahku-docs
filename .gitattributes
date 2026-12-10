@@ -1,0 +1,14 @@
+# Every checkout has the same bytes as the repository, on every platform,
+# whatever core.autocrlf says. Tests compare generated files byte for byte
+# (assets/linux/mahku-docs.svg), rustfmt.toml asks for Unix line endings, and
+# the shell scripts must stay LF for bash.
+* text=auto eol=lf
+
+# Binary: never converted, never diffed or merged as text. Git's text
+# detection takes some PDFs for text, which would corrupt the test fixtures.
+*.png binary
+*.pdf binary
+
+# Generated from upstream license texts, some of which use CRLF; reproduced
+# exactly as generated ("Do not edit by hand").
+docs/licenses/syntax-definitions.md -text
