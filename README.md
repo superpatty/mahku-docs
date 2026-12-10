@@ -18,8 +18,10 @@ Runs on Linux, macOS and Windows. Developed and tested first on Ubuntu (Wayland/
 - Links in the preview open in the system browser (relative links open the file with
   its default program).
 - New, Save and Save As. Unsaved changes show as `*` in the window title and
-  "Modified" in the toolbar. New, Open and closing the window ask before discarding
-  unsaved changes (save, discard or cancel).
+  "Modified" in the toolbar. New and Open ask before replacing a document with unsaved
+  changes (save, discard or cancel).
+- Hot exit: closing the window never loses unsaved work and does not ask. The next
+  start brings the document back, unsaved changes and all. See [Hot exit](#hot-exit).
 - Files are saved byte for byte: line endings (`\n`, `\r\n`, `\r`), a byte-order mark
   and the presence or absence of a final newline are kept. New lines typed with Enter
   are `\n`. Files must be UTF-8; anything else is refused with an error rather than
@@ -44,6 +46,54 @@ Preview limitations (iced's Markdown widget): images show their alt text only, r
 HTML is dropped (inline HTML keeps its text), footnotes and bare `www.` autolinks are
 not supported, in-page `#anchor` links do nothing, and indented code blocks inside
 lists or quotes do not render as code (top-level ones do).
+
+## Hot exit
+
+Close the window with an unsaved document, new or edited, and Mahku Docs keeps it
+instead of asking. Start the app again without arguments and the document is back: same
+text, still untitled (or still pointing at its file), still marked modified, with the
+view mode and cursor where you left them.
+
+- **When it is written.** About a second after you stop typing (at the latest every 5
+  seconds while you keep typing), and when you close the window. A crash or `kill -9`
+  loses at most the last couple of seconds. Text is kept byte for byte, like a save.
+- **When it is removed.** Saving the document, discarding it from the New/Open prompt,
+  or undoing every change removes the kept copy. An empty new document keeps nothing.
+- **Edited files.** If the file changed on disk after your edits were kept, a bar says
+  so: keep your unsaved edits, or load the version on disk. If the file was deleted,
+  your edits are shown and saving creates it again.
+- **A file on the command line.** `mahku notes.md` restores the kept edits if they
+  belong to `notes.md`. If the kept document is another one, it stays kept and a bar
+  offers to restore or discard it. Until you choose, closing asks to save the open
+  document, so neither is lost.
+- **Two windows.** The first running instance owns the kept document. A second instance
+  says so in a note and does not touch it; closing that window asks to save as before.
+- **Damaged data.** Data that cannot be read is moved aside (renamed with a
+  `.corrupt-<time>` suffix, not deleted) and a note says where. If writing fails, an
+  error says so and editing goes on; if the final write on close fails, the app asks to
+  save instead of exiting.
+
+Where it lives (one file, `session.json`, plus a `lock` file):
+
+| Platform | Directory |
+|----------|-----------|
+| Linux | `$XDG_STATE_HOME/mahku-docs/`, by default `~/.local/state/mahku-docs/` |
+| macOS | `~/Library/Application Support/mahku-docs/` |
+| Windows | `%LOCALAPPDATA%\mahku-docs\` |
+
+Set `MAHKU_STATE_DIR` to use another directory, for example a temporary one for a trial
+run. On Linux and macOS the directory is created with mode 0700 and the files with 0600.
+Writes go to a temporary file that is renamed into place, so a crash never leaves a
+half-written copy.
+
+To clear it, quit Mahku Docs and delete the directory (or just `session.json`):
+
+```sh
+rm -r ~/.local/state/mahku-docs
+```
+
+Privacy: the kept copy is plain text on your disk, readable by your user only. Nothing
+leaves the machine.
 
 ## Build and run
 
@@ -93,6 +143,8 @@ Markdown extensions recognized: `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`.
 | F11 | Toggle fullscreen (also while typing in the editor) |
 | Esc | Leave fullscreen, or cancel the unsaved-changes prompt |
 
+Closing the window keeps unsaved work for the next start (see [Hot exit](#hot-exit)).
+
 On macOS, use Cmd instead of Ctrl.
 
 ## PDF support
@@ -135,7 +187,8 @@ cargo test
 scripts/coverage.sh      # fails under 95% line coverage
 ```
 
-Tests run headless; no display server is needed. The PDF rendering tests need PDFium:
+Tests run headless; no display server is needed, and they never touch your real state
+directory (hot-exit tests use temporary directories). The PDF rendering tests need PDFium:
 run `scripts/fetch-pdfium.sh` once first. See [CONTRIBUTING.md](CONTRIBUTING.md) for the
 code layout and the coverage rules.
 

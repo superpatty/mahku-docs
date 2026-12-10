@@ -10,10 +10,36 @@
 //!
 //! # Unsaved changes
 //!
-//! New, Open and closing the window are [`PendingAction`]s. When the open
-//! Markdown document is dirty, the action is held and the view shows a prompt
-//! with three choices: save first, discard the changes, or cancel. Saving
-//! continues with the held action only once the save succeeded.
+//! New, Open, restoring a parked document and (when hot exit is off) closing
+//! the window are [`PendingAction`]s. When the open Markdown document is
+//! dirty, the action is held and the view shows a prompt with three choices:
+//! save first, discard the changes, or cancel. Saving continues with the held
+//! action only once the save succeeded.
+//!
+//! # Hot exit
+//!
+//! When this instance owns the session store ([`session`]), closing the
+//! window keeps the unsaved Markdown document instead of asking: the buffer
+//! is written and the app exits once that write has finished. The next start
+//! restores it. Edits are written about a second after typing pauses (see
+//! [`session::Writer`]); saves, discards and document switches right away.
+//! Writes run as tasks, one at a time, so `update` stays free of I/O and an
+//! older write never lands after a newer one.
+//!
+//! New and Open still ask before replacing a dirty document (this is a
+//! single-document app); discarding removes the stored buffer.
+//!
+//! Startup: with no file on the command line, the stored document is
+//! restored. With a Markdown file whose stored edits exist, they are
+//! restored. If the stored document is another one, it is *parked*: kept on
+//! disk untouched, with a bar offering to restore or discard it. While a
+//! document is parked, the open document is not written to the session and
+//! closing asks to save, so neither is lost. A restored file that changed on
+//! disk shows a bar: keep the edits, or load the version on disk.
+//!
+//! A second instance (the store is locked), an unusable state directory, or
+//! a failed final write turn hot exit off for this window: closing asks to
+//! save as before, and a note says so.
 //!
 //! # PDFs
 //!
@@ -42,6 +68,7 @@ use crate::pdf_engine::{PageSize, PdfEngine, PdfError};
 use crate::pdf_view::PDF_SCROLL_ID;
 use crate::pdfium_engine::PdfiumEngine;
 use crate::platform::{Platform, System};
+use crate::session::{self, Baseline, Conflict, Restorable, Startup, Store, StoredDoc, Writer};
 use crate::{preview, shortcuts, view, window_mode};
 
 /// Everything that can happen in the application.
@@ -140,6 +167,30 @@ pub enum Message {
     ZoomFitWidth,
     /// The window's scale factor is now this.
     ScaleFactorChanged(f32),
+
+    /// The hot-exit session was opened at startup.
+    SessionStarted(Box<Startup>),
+    /// Time passed while stored changes are pending (the write debounce).
+    SessionTick,
+    /// A write of the hot-exit session finished.
+    SessionWritten {
+        /// The write's sequence number.
+        seq: u64,
+        /// Whether it succeeded, or the error message.
+        result: Result<(), String>,
+    },
+    /// Conflict bar: keep the restored unsaved edits.
+    KeepMyEdits,
+    /// Conflict bar: load the file from disk instead of the restored edits.
+    LoadDiskVersion,
+    /// Parked-document bar: restore the document from the last session.
+    RestoreParked,
+    /// The parked document was checked against its file.
+    ParkedChecked(Box<Restorable>),
+    /// Parked-document bar: throw the document from the last session away.
+    DiscardParked,
+    /// Hide the notice.
+    DismissNotice,
 }
 
 /// Which panes of a Markdown document are visible.
@@ -197,6 +248,8 @@ pub enum PendingAction {
     Open,
     /// Quit the application.
     Quit,
+    /// Restore the parked document from the last session.
+    Restore,
 }
 
 impl PendingAction {
@@ -207,6 +260,7 @@ impl PendingAction {
             Self::New => "starting a new document",
             Self::Open => "opening another file",
             Self::Quit => "closing",
+            Self::Restore => "restoring the document from your last session",
         }
     }
 }
@@ -225,6 +279,47 @@ pub enum Screen {
     Other(Document),
 }
 
+/// A restored document whose file changed on disk since its unsaved edits
+/// were stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct DiskConflict {
+    doc: DocId,
+    kind: Conflict,
+    /// The stored baseline, kept until the user decides so the conflict is
+    /// still reported after another restart.
+    baseline: Baseline,
+}
+
+/// Hot-exit state.
+#[derive(Debug, Default)]
+struct HotExit {
+    /// The session store, once this instance owns it.
+    store: Option<Store>,
+    writer: Writer,
+    /// A document from the last session that is not the open one.
+    parked: Option<StoredDoc>,
+    conflict: Option<DiskConflict>,
+    /// The Markdown file from the command line, opened once the session is
+    /// known (its stored edits may need restoring).
+    deferred: Option<PathBuf>,
+    /// The window was closed; exit once the session is written.
+    quitting: bool,
+    /// The final write failed: closing asks to save until a write succeeds.
+    fallback: bool,
+}
+
+impl HotExit {
+    /// Whether the open document is written to the session.
+    fn writable(&self) -> bool {
+        self.store.is_some() && self.parked.is_none()
+    }
+
+    /// Whether closing keeps the open document instead of asking.
+    fn keeps_on_close(&self) -> bool {
+        self.writable() && !self.fallback
+    }
+}
+
 /// The application state.
 pub struct App {
     screen: Screen,
@@ -237,6 +332,8 @@ pub struct App {
     scale_factor: f32,
     platform: Arc<dyn Platform>,
     engine: Arc<dyn PdfEngine>,
+    hot_exit: HotExit,
+    notice: Option<String>,
 }
 
 impl fmt::Debug for App {
@@ -248,6 +345,8 @@ impl fmt::Debug for App {
             .field("pending", &self.pending)
             .field("after_save", &self.after_save)
             .field("error", &self.error)
+            .field("hot_exit", &self.hot_exit)
+            .field("notice", &self.notice)
             .finish_non_exhaustive()
     }
 }
@@ -263,16 +362,32 @@ pub const INITIAL_SPLIT_RATIO: f32 = 0.5;
 
 impl App {
     /// Creates the initial state from the command-line options, using the
-    /// real desktop and PDFium, and the task that opens the requested file.
+    /// real desktop, PDFium and the per-user state directory
+    /// ([`session::default_dir`]), and the task that opens the session and
+    /// the requested file.
     pub fn new(options: &Options) -> (Self, Task<Message>) {
-        Self::with_services(options, Arc::new(System), Arc::new(PdfiumEngine::default()))
+        let state_dir = session::default_dir();
+        let missing = state_dir.is_none();
+        let (mut app, task) = Self::with_services(
+            options,
+            Arc::new(System),
+            Arc::new(PdfiumEngine::default()),
+            state_dir,
+        );
+        if missing {
+            app.notice = Some(view::NO_STATE_DIR.to_owned());
+        }
+        (app, task)
     }
 
-    /// Like [`App::new`], with the given desktop services and PDF engine.
+    /// Like [`App::new`], with the given desktop services, PDF engine and
+    /// hot-exit state directory. With `state_dir` `None`, hot exit is off:
+    /// nothing is read or written and closing asks to save.
     pub fn with_services(
         options: &Options,
         platform: Arc<dyn Platform>,
         engine: Arc<dyn PdfEngine>,
+        state_dir: Option<PathBuf>,
     ) -> (Self, Task<Message>) {
         let mut app = Self {
             screen: Screen::Empty,
@@ -290,12 +405,33 @@ impl App {
             scale_factor: 1.0,
             platform,
             engine,
+            hot_exit: HotExit::default(),
+            notice: None,
         };
-        let task = match options.file.clone() {
+        let Some(dir) = state_dir else {
+            let task = match options.file.clone() {
+                Some(path) => app.open_path(path),
+                None => Task::none(),
+            };
+            return (app, task);
+        };
+
+        // A Markdown file waits for the session: its stored edits may need
+        // restoring. Anything else opens right away.
+        let open = match options.file.clone() {
+            Some(path) if DocumentKind::from_path(&path) == DocumentKind::Markdown => {
+                app.hot_exit.deferred = Some(path);
+                Task::none()
+            }
             Some(path) => app.open_path(path),
             None => Task::none(),
         };
-        (app, task)
+        let file = app.hot_exit.deferred.clone();
+        let start = Task::perform(
+            async move { session::startup(&dir, file.as_deref()) },
+            |startup| Message::SessionStarted(Box::new(startup)),
+        );
+        (app, Task::batch([open, start]))
     }
 
     /// What the window shows.
@@ -367,6 +503,35 @@ impl App {
         self.error.as_deref()
     }
 
+    /// The informational notice being shown, if any.
+    #[must_use]
+    pub fn notice(&self) -> Option<&str> {
+        self.notice.as_deref()
+    }
+
+    /// How the open document's file changed on disk since its restored edits
+    /// were stored, until the user decides.
+    #[must_use]
+    pub fn disk_conflict(&self) -> Option<&Conflict> {
+        self.hot_exit
+            .conflict
+            .as_ref()
+            .map(|conflict| &conflict.kind)
+    }
+
+    /// The document from the last session that is kept but not open.
+    #[must_use]
+    pub fn parked(&self) -> Option<&StoredDoc> {
+        self.hot_exit.parked.as_ref()
+    }
+
+    /// Whether closing the window keeps the unsaved document (hot exit)
+    /// instead of asking to save it.
+    #[must_use]
+    pub fn keeps_unsaved_work(&self) -> bool {
+        self.hot_exit.keeps_on_close()
+    }
+
     /// The window title: the document name, `*` marking unsaved changes.
     #[must_use]
     pub fn title(&self) -> String {
@@ -383,8 +548,17 @@ impl App {
         }
     }
 
-    /// Applies a message to the state and returns any follow-up work.
+    /// Applies a message to the state and returns any follow-up work,
+    /// including a write of the hot-exit session when one is due.
     pub fn update(&mut self, message: Message) -> Task<Message> {
+        let task = self.handle(message);
+        match self.session_write() {
+            Some(write) => Task::batch([task, write]),
+            None => task,
+        }
+    }
+
+    fn handle(&mut self, message: Message) -> Task<Message> {
         match message {
             Message::ToggleFullscreen => window_mode::toggle(),
             Message::ExitFullscreen => {
@@ -401,7 +575,7 @@ impl App {
 
             Message::New => self.guard(PendingAction::New),
             Message::Open => self.guard(PendingAction::Open),
-            Message::CloseRequested => self.guard(PendingAction::Quit),
+            Message::CloseRequested => self.close_requested(),
             Message::Save => self.save(false),
             Message::SaveAs => self.save(true),
 
@@ -421,7 +595,12 @@ impl App {
 
             Message::Edit(action) => {
                 if let Screen::Markdown(doc) = &mut self.screen {
+                    let is_edit = action.is_edit();
                     doc.perform(action);
+                    // Cursor moves only matter while there is something to store.
+                    if is_edit || doc.is_dirty() {
+                        self.session_changed(false);
+                    }
                 }
                 Task::none()
             }
@@ -429,14 +608,8 @@ impl App {
                 self.panes.resize(split, ratio);
                 Task::none()
             }
-            Message::SetViewMode(mode) => {
-                self.view_mode = mode;
-                Task::none()
-            }
-            Message::CycleViewMode => {
-                self.view_mode = self.view_mode.next();
-                Task::none()
-            }
+            Message::SetViewMode(mode) => self.set_view_mode(mode),
+            Message::CycleViewMode => self.set_view_mode(self.view_mode.next()),
 
             Message::LinkClicked(link) => self.open_link(&link),
             Message::OpenPathPicked(None) | Message::LinkOpened(_, Ok(())) => Task::none(),
@@ -477,6 +650,223 @@ impl App {
             | Message::ZoomOut
             | Message::ZoomFitWidth
             | Message::ScaleFactorChanged(_)) => self.update_pdf(message),
+
+            message @ (Message::SessionStarted(_)
+            | Message::SessionTick
+            | Message::SessionWritten { .. }
+            | Message::KeepMyEdits
+            | Message::LoadDiskVersion
+            | Message::RestoreParked
+            | Message::ParkedChecked(_)
+            | Message::DiscardParked
+            | Message::DismissNotice) => self.update_session(message),
+        }
+    }
+
+    fn set_view_mode(&mut self, mode: ViewMode) -> Task<Message> {
+        self.view_mode = mode;
+        if self.is_dirty() {
+            self.session_changed(false);
+        }
+        Task::none()
+    }
+
+    /// The hot-exit part of [`App::update`].
+    fn update_session(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::SessionStarted(startup) => self.session_started(*startup),
+            Message::SessionTick => {
+                self.hot_exit.writer.tick();
+                Task::none()
+            }
+            Message::SessionWritten { seq, result } => self.session_written(seq, result),
+            Message::KeepMyEdits => {
+                if self.hot_exit.conflict.take().is_some() {
+                    self.session_changed(true);
+                }
+                Task::none()
+            }
+            Message::LoadDiskVersion => {
+                match (
+                    &self.hot_exit.conflict,
+                    self.markdown().and_then(MarkdownDoc::path),
+                ) {
+                    (Some(_), Some(path)) => file_io::load(path.to_owned(), Message::Loaded),
+                    _ => Task::none(),
+                }
+            }
+            Message::RestoreParked if self.hot_exit.parked.is_some() => {
+                self.guard(PendingAction::Restore)
+            }
+            Message::ParkedChecked(stored) if self.hot_exit.parked.take().is_some() => {
+                self.restore(*stored)
+            }
+            Message::DiscardParked => {
+                if self.hot_exit.parked.take().is_some() {
+                    // The open document takes over the session slot.
+                    self.session_changed(true);
+                }
+                Task::none()
+            }
+            Message::DismissNotice => {
+                self.notice = None;
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// The session is open (or not): restore, park or just open the file.
+    fn session_started(&mut self, startup: Startup) -> Task<Message> {
+        let deferred = self.hot_exit.deferred.take();
+        let (stored, for_file) = match startup {
+            Startup::Locked => {
+                self.notice = Some(view::SECOND_INSTANCE.to_owned());
+                (None, false)
+            }
+            Startup::Unavailable(message) => {
+                self.notice = Some(message);
+                (None, false)
+            }
+            Startup::Ready {
+                store,
+                notice,
+                stored,
+                for_file,
+            } => {
+                self.hot_exit.store = Some(store);
+                if notice.is_some() {
+                    self.notice = notice;
+                }
+                (stored, for_file)
+            }
+        };
+
+        // Typed into a new document before the session loaded: replace nothing.
+        let busy = self.is_dirty();
+        let restore_now =
+            !busy && (for_file || (deferred.is_none() && matches!(self.screen, Screen::Empty)));
+        match stored {
+            Some(stored) if restore_now => self.restore(stored),
+            parked => {
+                self.hot_exit.parked = parked.map(|stored| stored.doc);
+                match deferred {
+                    Some(path) if !busy => self.open_path(path),
+                    _ => Task::none(),
+                }
+            }
+        }
+    }
+
+    /// Shows a stored document with its unsaved edits.
+    fn restore(&mut self, stored: Restorable) -> Task<Message> {
+        let conflict = stored.conflict();
+        let saved = stored.saved();
+        let stored = stored.doc;
+        let mut doc = MarkdownDoc::restored(stored.path, stored.text, saved);
+        doc.set_cursor(stored.cursor);
+        let id = doc.id();
+        self.view_mode = stored.view_mode;
+        self.set_screen(Screen::Markdown(Box::new(doc)));
+        self.hot_exit.conflict = conflict.map(|kind| DiskConflict {
+            doc: id,
+            kind,
+            baseline: stored.baseline,
+        });
+        focus_editor()
+    }
+
+    fn session_written(&mut self, seq: u64, result: Result<(), String>) -> Task<Message> {
+        if !self.hot_exit.writer.finish(seq, result.is_ok()) {
+            return Task::none();
+        }
+        match result {
+            Ok(()) => {
+                self.hot_exit.fallback = false;
+                self.exit_if_kept()
+            }
+            Err(error) => {
+                self.error = Some(format!("{}: {error}", view::KEEP_FAILED));
+                if self.hot_exit.quitting {
+                    // Nothing may be lost silently: ask instead.
+                    self.hot_exit.quitting = false;
+                    self.hot_exit.fallback = true;
+                    self.guard(PendingAction::Quit)
+                } else {
+                    Task::none()
+                }
+            }
+        }
+    }
+
+    /// The document or what is stored about it changed. Edits wait for the
+    /// debounce; `urgent` changes (and anything while closing) do not.
+    fn session_changed(&mut self, urgent: bool) {
+        if urgent || self.hot_exit.quitting {
+            self.hot_exit.writer.changed_now();
+        } else {
+            self.hot_exit.writer.changed();
+        }
+    }
+
+    /// What the session should hold: the open Markdown document if it has
+    /// unsaved changes.
+    fn stored_doc(&self) -> Option<StoredDoc> {
+        let doc = self.markdown().filter(|doc| doc.is_dirty())?;
+        let baseline = match &self.hot_exit.conflict {
+            Some(conflict) if conflict.doc == doc.id() => conflict.baseline,
+            _ if doc.path().is_none() => Baseline::Absent,
+            _ => Baseline::of(doc.saved_text()),
+        };
+        Some(StoredDoc {
+            path: doc.path().map(Path::to_owned),
+            text: doc.text().to_owned(),
+            baseline,
+            view_mode: self.view_mode,
+            cursor: doc.cursor(),
+        })
+    }
+
+    /// Starts a write of the session if one is due.
+    fn session_write(&mut self) -> Option<Task<Message>> {
+        if !self.hot_exit.writable() || !self.hot_exit.writer.is_due() {
+            return None;
+        }
+        let store = self.hot_exit.store.clone()?;
+        let doc = self.stored_doc();
+        let seq = self.hot_exit.writer.start();
+        Some(Task::perform(
+            async move { store.write(doc.as_ref()) },
+            move |result| Message::SessionWritten { seq, result },
+        ))
+    }
+
+    /// The user closed the window: keep the document (hot exit) or ask.
+    fn close_requested(&mut self) -> Task<Message> {
+        if self.hot_exit.keeps_on_close() {
+            self.pending = None;
+            self.quit()
+        } else {
+            self.guard(PendingAction::Quit)
+        }
+    }
+
+    /// Exits, after writing the session when hot exit is on.
+    fn quit(&mut self) -> Task<Message> {
+        if !self.hot_exit.keeps_on_close() {
+            return iced::exit();
+        }
+        self.hot_exit.quitting = true;
+        self.hot_exit.writer.flush();
+        self.exit_if_kept()
+    }
+
+    /// Exits if closing and the session is written.
+    fn exit_if_kept(&self) -> Task<Message> {
+        if self.hot_exit.quitting && self.hot_exit.writer.is_settled() {
+            iced::exit()
+        } else {
+            Task::none()
         }
     }
 
@@ -547,11 +937,14 @@ impl App {
         }
     }
 
-    /// Shows `screen`, closing the PDF it replaces in the engine.
+    /// Shows `screen`, closing the PDF it replaces in the engine. The
+    /// session is brought in line right away.
     fn set_screen(&mut self, screen: Screen) {
         if let Screen::Pdf(old) = std::mem::replace(&mut self.screen, screen) {
             self.engine.close(old.id());
         }
+        self.hot_exit.conflict = None;
+        self.session_changed(true);
     }
 
     fn pdf_opened(&mut self, id: DocId, result: Result<Vec<PageSize>, PdfError>) -> Task<Message> {
@@ -659,7 +1052,13 @@ impl App {
             PendingAction::Open => {
                 Task::perform(self.platform.pick_file_to_open(), Message::OpenPathPicked)
             }
-            PendingAction::Quit => iced::exit(),
+            PendingAction::Quit => self.quit(),
+            PendingAction::Restore => match self.hot_exit.parked.clone() {
+                Some(doc) => Task::perform(async move { Restorable::check(doc) }, |stored| {
+                    Message::ParkedChecked(Box::new(stored))
+                }),
+                None => Task::none(),
+            },
         }
     }
 
@@ -749,6 +1148,7 @@ impl App {
         {
             doc.mark_saved(path, text);
             self.error = None;
+            self.session_changed(true);
         }
 
         match self.after_save.take() {
@@ -764,9 +1164,18 @@ impl App {
     }
 
     /// Listens for events from outside the widget tree (keyboard shortcuts
-    /// and close requests).
+    /// and close requests), and for time passing while session changes wait
+    /// to be written.
     pub fn subscription(&self) -> Subscription<Message> {
-        event::listen_with(shortcuts::from_event)
+        let events = event::listen_with(shortcuts::from_event);
+        if self.hot_exit.writable() && self.hot_exit.writer.wants_ticks() {
+            Subscription::batch([
+                events,
+                Subscription::run(session::ticks).map(|()| Message::SessionTick),
+            ])
+        } else {
+            events
+        }
     }
 }
 
@@ -830,8 +1239,9 @@ mod tests {
 
     #[test]
     fn starts_windowed_with_no_document_by_default() {
-        let (app, task) = App::new(&Options::default());
-        assert_eq!(task.units(), 0);
+        // The task opens the hot-exit session in the real state directory; it
+        // is not run here.
+        let (app, _task) = App::new(&Options::default());
         assert!(!app.is_fullscreen());
         assert!(matches!(app.screen(), Screen::Empty));
         assert!(app.markdown().is_none());
@@ -863,7 +1273,12 @@ mod tests {
 
     #[test]
     fn unsupported_files_show_the_placeholder_without_reading() {
-        let (app, task) = App::new(&options(false, Some(Path::new("photo.png"))));
+        let (app, task) = App::with_services(
+            &options(false, Some(Path::new("photo.png"))),
+            Arc::new(crate::test_support::FakePlatform::default()),
+            Arc::new(FakeEngine::default()),
+            None,
+        );
         assert_eq!(task.units(), 0, "no file I/O");
         let Screen::Other(document) = app.screen() else {
             panic!("placeholder expected");
@@ -907,6 +1322,7 @@ mod tests {
             &options(false, Some(Path::new("paper.pdf"))),
             Arc::new(crate::test_support::FakePlatform::default()),
             Arc::new(FakeEngine::default()),
+            None,
         );
         assert_eq!(app.pdf().unwrap().status(), &PdfStatus::Loading);
     }
@@ -1524,6 +1940,10 @@ mod tests {
         assert_eq!(PendingAction::New.description(), "starting a new document");
         assert_eq!(PendingAction::Open.description(), "opening another file");
         assert_eq!(PendingAction::Quit.description(), "closing");
+        assert_eq!(
+            PendingAction::Restore.description(),
+            "restoring the document from your last session"
+        );
     }
 
     #[test]
@@ -1579,5 +1999,617 @@ mod tests {
         let _subscription = app.subscription();
         drop(app.view());
         assert!(!settle(&mut app, Task::none()));
+    }
+
+    /// Hot exit: the unsaved document survives closing and restarting.
+    mod hot_exit {
+        use super::*;
+        use crate::session::{IDLE_TICKS, SESSION_FILE};
+        use crate::test_support::app_with_state;
+
+        fn session_file(dir: &Path) -> PathBuf {
+            dir.join(SESSION_FILE)
+        }
+
+        /// Lets the write debounce run out.
+        fn pause(app: &mut App) {
+            for _ in 0..IDLE_TICKS {
+                let _ = send(app, Message::SessionTick);
+            }
+        }
+
+        /// Starts the app with no file, keeping its session in `state`.
+        fn start(state: &Path) -> App {
+            app_with_state(&Options::default(), state).0
+        }
+
+        fn start_with(state: &Path, file: &Path) -> (App, Arc<crate::test_support::FakePlatform>) {
+            app_with_state(&options(false, Some(file)), state)
+        }
+
+        #[test]
+        fn an_untitled_document_survives_closing_and_restarting() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            assert!(matches!(app.screen(), Screen::Empty));
+            assert!(app.keeps_unsaved_work());
+            assert!(app.notice().is_none());
+
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "draft\n# two");
+            assert!(
+                !session_file(state.path()).exists(),
+                "debounced, not per key"
+            );
+
+            // Closing does not ask; it keeps the buffer, then exits.
+            assert!(send(&mut app, Message::CloseRequested), "exits");
+            assert!(app.pending().is_none());
+            assert!(session_file(state.path()).exists());
+            drop(app);
+
+            let app = start(state.path());
+            let doc = app.markdown().expect("restored");
+            assert_eq!(doc.text(), "draft\n# two");
+            assert!(doc.path().is_none(), "still untitled");
+            assert!(app.is_dirty());
+            assert_eq!(app.title(), "*Untitled - Mahku Docs");
+            assert!(app.disk_conflict().is_none());
+            assert!(app.parked().is_none());
+        }
+
+        #[test]
+        fn unsaved_edits_to_a_file_survive_byte_exact() {
+            let state = tempfile::tempdir().unwrap();
+            let docs = tempfile::tempdir().unwrap();
+            let original = "\u{feff}Title\r\nline two\rthree\n\n";
+            let path = write_file(docs.path(), "doc.md", original);
+
+            let (mut app, _) = start_with(state.path(), &path);
+            assert_eq!(app.markdown().unwrap().text(), original);
+            let _ = send(&mut app, Message::Edit(Action::Move(Motion::DocumentStart)));
+            type_text(&mut app, "> ");
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            assert_eq!(
+                fs::read_to_string(&path).unwrap(),
+                original,
+                "file untouched"
+            );
+
+            // No arguments: the file reopens with the edits.
+            let mut app = start(state.path());
+            let doc = app.markdown().expect("restored");
+            assert_eq!(doc.text(), format!("> {original}"));
+            assert_eq!(doc.path(), Some(path.as_path()));
+            assert!(app.is_dirty());
+            assert_eq!(app.title(), "*doc.md - Mahku Docs");
+            assert!(app.disk_conflict().is_none());
+
+            // The same file on the command line restores the edits too.
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            let (app, _) = start_with(state.path(), &path);
+            assert_eq!(app.markdown().unwrap().text(), format!("> {original}"));
+            assert!(app.parked().is_none());
+        }
+
+        #[test]
+        fn edits_are_written_after_a_pause_so_a_kill_keeps_them() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "abc");
+            for _ in 1..IDLE_TICKS {
+                let _ = send(&mut app, Message::SessionTick);
+            }
+            assert!(!session_file(state.path()).exists());
+            let _ = send(&mut app, Message::SessionTick);
+            assert_eq!(stored_text(state.path()), "abc");
+
+            // Killed: no close path at all.
+            drop(app);
+            let app = start(state.path());
+            assert_eq!(app.markdown().unwrap().text(), "abc");
+        }
+
+        /// The stored text, read directly (the app holds the lock).
+        fn stored_text(state: &Path) -> String {
+            let bytes = fs::read(session_file(state)).unwrap();
+            let json: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            json["document"]["text"].as_str().unwrap().to_owned()
+        }
+
+        #[cfg(unix)]
+        #[test]
+        fn the_session_is_private() {
+            use std::os::unix::fs::PermissionsExt;
+            let parent = tempfile::tempdir().unwrap();
+            let state = parent.path().join("mahku-docs");
+            let mut app = start(&state);
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "secret");
+            assert!(send(&mut app, Message::CloseRequested));
+            let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&state), 0o700);
+            assert_eq!(mode(&session_file(&state)), 0o600);
+        }
+
+        #[test]
+        fn saving_removes_the_stored_buffer() {
+            let state = tempfile::tempdir().unwrap();
+            let docs = tempfile::tempdir().unwrap();
+            let (mut app, platform) = app_with_state(&Options::default(), state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "keep me");
+            pause(&mut app);
+            assert!(session_file(state.path()).exists());
+
+            let target = docs.path().join("kept.md");
+            platform.answer_save(Some(&target));
+            let _ = send(&mut app, Message::Save);
+            assert!(!app.is_dirty());
+            assert!(!session_file(state.path()).exists(), "removed right away");
+
+            // A clean document is not restored.
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            assert!(matches!(start(state.path()).screen(), Screen::Empty));
+        }
+
+        #[test]
+        fn discarding_removes_the_stored_buffer() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "throw away");
+            pause(&mut app);
+            assert!(session_file(state.path()).exists());
+
+            // New still asks: this is a single-document app.
+            let _ = send(&mut app, Message::New);
+            assert_eq!(app.pending(), Some(PendingAction::New));
+            let _ = send(&mut app, Message::DiscardAndContinue);
+            assert_eq!(app.markdown().unwrap().text(), "");
+            assert!(!session_file(state.path()).exists());
+        }
+
+        #[test]
+        fn undoing_every_edit_removes_the_stored_buffer() {
+            let (state, docs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let path = write_file(docs.path(), "a.md", "abc");
+            let (mut app, _) = start_with(state.path(), &path);
+            type_text(&mut app, "x");
+            pause(&mut app);
+            assert!(session_file(state.path()).exists());
+
+            let _ = send(&mut app, Message::Edit(Action::Edit(Edit::Backspace)));
+            assert!(!app.is_dirty());
+            pause(&mut app);
+            assert!(!session_file(state.path()).exists());
+        }
+
+        #[test]
+        fn an_empty_untitled_document_stores_nothing() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            // Moving around and switching panes in a clean document stores nothing.
+            let _ = send(&mut app, Message::Edit(Action::Move(Motion::DocumentEnd)));
+            let _ = send(&mut app, Message::CycleViewMode);
+            assert!(send(&mut app, Message::CloseRequested));
+            assert!(!session_file(state.path()).exists());
+            drop(app);
+            assert!(matches!(start(state.path()).screen(), Screen::Empty));
+        }
+
+        #[test]
+        fn view_mode_and_cursor_are_restored() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "one\ntwo");
+            let _ = send(&mut app, Message::Edit(Action::Move(Motion::Up)));
+            let cursor = app.markdown().unwrap().cursor();
+            assert_eq!(cursor.0, 0);
+            let _ = send(&mut app, Message::SetViewMode(ViewMode::Editor));
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+
+            let app = start(state.path());
+            assert_eq!(app.view_mode(), ViewMode::Editor);
+            assert_eq!(app.markdown().unwrap().cursor(), cursor);
+        }
+
+        #[test]
+        fn closing_waits_for_the_write_in_flight() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "first");
+
+            // The debounce runs out: a write starts but has not finished.
+            for _ in 1..IDLE_TICKS {
+                let _ = send(&mut app, Message::SessionTick);
+            }
+            let first_write = app.update(Message::SessionTick);
+            assert_eq!(first_write.units(), 1);
+
+            // More typing while it runs does not start a second write...
+            type_text(&mut app, "!");
+            for _ in 0..IDLE_TICKS {
+                let run = drive(app.update(Message::SessionTick), None);
+                assert_eq!(run, TaskRun::default());
+            }
+            // ...nor does closing exit yet.
+            let run = drive(app.update(Message::CloseRequested), None);
+            assert!(!run.exited);
+
+            // The first write finishes; the final write follows, then exit.
+            let run = drive(first_write, None);
+            let mut exited = false;
+            for message in run.messages {
+                exited |= send(&mut app, message);
+            }
+            assert!(exited);
+            assert_eq!(stored_text(state.path()), "first!");
+        }
+
+        #[test]
+        fn results_of_unknown_writes_are_ignored() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let unknown = Message::SessionWritten {
+                seq: 99,
+                result: Err("old".into()),
+            };
+            assert_eq!(drive(app.update(unknown), None), TaskRun::default());
+            assert!(app.error().is_none());
+        }
+
+        #[test]
+        fn a_file_changed_on_disk_asks_which_version_to_keep() {
+            let (state, docs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let path = write_file(docs.path(), "doc.md", "base");
+            let (mut app, _) = start_with(state.path(), &path);
+            type_text(&mut app, "mine ");
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            fs::write(&path, "theirs").unwrap();
+
+            // Unresolved, the conflict comes back after another restart.
+            for _ in 0..2 {
+                let mut app = start(state.path());
+                assert_eq!(app.disk_conflict(), Some(&Conflict::Changed));
+                assert_eq!(app.markdown().unwrap().text(), "mine base");
+                assert!(app.is_dirty());
+                assert!(send(&mut app, Message::CloseRequested));
+            }
+
+            // Load the version on disk: clean, buffer gone.
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::LoadDiskVersion);
+            assert_eq!(app.markdown().unwrap().text(), "theirs");
+            assert!(!app.is_dirty());
+            assert!(app.disk_conflict().is_none());
+            assert!(!session_file(state.path()).exists());
+        }
+
+        #[test]
+        fn keeping_my_edits_settles_the_conflict() {
+            let (state, docs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let path = write_file(docs.path(), "doc.md", "base");
+            let (mut app, _) = start_with(state.path(), &path);
+            type_text(&mut app, "mine ");
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            fs::write(&path, "theirs").unwrap();
+
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::KeepMyEdits);
+            assert!(app.disk_conflict().is_none());
+            assert!(app.is_dirty(), "the edits differ from the file");
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+
+            let app = start(state.path());
+            assert!(app.disk_conflict().is_none(), "decided");
+            assert_eq!(app.markdown().unwrap().text(), "mine base");
+        }
+
+        #[test]
+        fn a_vanished_file_keeps_the_edits_and_says_so() {
+            let (state, docs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let path = write_file(docs.path(), "doc.md", "");
+            let (mut app, _) = start_with(state.path(), &path);
+            type_text(&mut app, "x");
+            let _ = send(&mut app, Message::Edit(Action::Edit(Edit::Backspace)));
+            type_text(&mut app, "y");
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            fs::remove_file(&path).unwrap();
+
+            let mut app = start(state.path());
+            assert_eq!(app.disk_conflict(), Some(&Conflict::Missing));
+            assert_eq!(app.markdown().unwrap().text(), "y");
+            // Nothing to load from disk.
+            let _ = send(&mut app, Message::LoadDiskVersion);
+            assert!(app.error().unwrap().contains("file not found"));
+            assert_eq!(app.markdown().unwrap().text(), "y");
+
+            let _ = send(&mut app, Message::KeepMyEdits);
+            assert!(app.disk_conflict().is_none());
+            // Saving creates the file again.
+            let _ = send(&mut app, Message::Save);
+            assert_eq!(fs::read_to_string(&path).unwrap(), "y");
+            assert!(!session_file(state.path()).exists());
+        }
+
+        #[test]
+        fn conflict_choices_without_a_conflict_do_nothing() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            for message in [
+                Message::KeepMyEdits,
+                Message::LoadDiskVersion,
+                Message::RestoreParked,
+                Message::DiscardParked,
+                Message::ParkedChecked(Box::new(Restorable::check(StoredDoc {
+                    path: None,
+                    text: "x".into(),
+                    baseline: Baseline::Absent,
+                    view_mode: ViewMode::Split,
+                    cursor: (0, 0),
+                }))),
+            ] {
+                assert_eq!(drive(app.update(message), None), TaskRun::default());
+            }
+            assert!(matches!(app.screen(), Screen::Empty));
+            // Restore with nothing parked (the bar went away meanwhile).
+            assert_eq!(
+                drive(app.run(PendingAction::Restore), None),
+                TaskRun::default()
+            );
+        }
+
+        /// A state dir holding an unsaved untitled "parked text".
+        fn state_with_untitled() -> tempfile::TempDir {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "parked text");
+            assert!(send(&mut app, Message::CloseRequested));
+            state
+        }
+
+        #[test]
+        fn another_file_on_the_command_line_parks_the_stored_document() {
+            let state = state_with_untitled();
+            let docs = tempfile::tempdir().unwrap();
+            let other = write_file(docs.path(), "other.md", "other");
+            let before = fs::read(session_file(state.path())).unwrap();
+
+            let (mut app, platform) = start_with(state.path(), &other);
+            assert_eq!(app.markdown().unwrap().text(), "other");
+            assert_eq!(app.parked().unwrap().text, "parked text");
+            assert!(!app.keeps_unsaved_work());
+
+            // The open document does not touch the stored one...
+            type_text(&mut app, "edit ");
+            pause(&mut app);
+            assert_eq!(fs::read(session_file(state.path())).unwrap(), before);
+            // ...so closing asks instead of keeping it.
+            assert!(!send(&mut app, Message::CloseRequested));
+            assert_eq!(app.pending(), Some(PendingAction::Quit));
+            let _ = send(&mut app, Message::CancelPending);
+
+            // Restoring asks about the open document first.
+            let _ = send(&mut app, Message::RestoreParked);
+            assert_eq!(app.pending(), Some(PendingAction::Restore));
+            let _ = send(&mut app, Message::SaveAndContinue);
+            assert_eq!(fs::read_to_string(&other).unwrap(), "edit other");
+            assert_eq!(app.markdown().unwrap().text(), "parked text");
+            assert!(app.markdown().unwrap().path().is_none());
+            assert!(app.is_dirty());
+            assert!(app.parked().is_none());
+            assert!(app.keeps_unsaved_work());
+            assert!(platform.requests().is_empty(), "no dialog");
+        }
+
+        #[test]
+        fn a_parked_document_can_be_discarded() {
+            let state = state_with_untitled();
+            let docs = tempfile::tempdir().unwrap();
+            let other = write_file(docs.path(), "other.md", "other");
+            let (mut app, _) = start_with(state.path(), &other);
+
+            let _ = send(&mut app, Message::DiscardParked);
+            assert!(app.parked().is_none());
+            assert!(!session_file(state.path()).exists());
+            assert!(app.keeps_unsaved_work());
+
+            // From now on the open document is kept.
+            type_text(&mut app, "now kept ");
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            assert_eq!(
+                start(state.path()).markdown().unwrap().text(),
+                "now kept other"
+            );
+        }
+
+        #[test]
+        fn a_clean_document_closes_and_leaves_the_parked_one_for_next_time() {
+            let state = state_with_untitled();
+            let (mut app, _) = start_with(state.path(), Path::new("paper.pdf"));
+            assert!(app.pdf().is_some(), "PDFs open right away");
+            assert!(app.parked().is_some());
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            assert_eq!(
+                start(state.path()).markdown().unwrap().text(),
+                "parked text"
+            );
+        }
+
+        #[test]
+        fn a_document_started_before_the_session_loaded_parks_it() {
+            let state = state_with_untitled();
+            let (mut app, task) = App::with_services(
+                &Options::default(),
+                Arc::new(crate::test_support::FakePlatform::default()),
+                Arc::new(FakeEngine::default()),
+                Some(state.path().to_owned()),
+            );
+            let _ = send(&mut app, Message::New);
+            settle(&mut app, task);
+            assert_eq!(app.markdown().unwrap().text(), "");
+            assert_eq!(app.parked().unwrap().text, "parked text");
+            drop(app);
+
+            // Even the stored edits of the command-line file do not replace
+            // text typed in the meantime, and the file does not either.
+            let docs = tempfile::tempdir().unwrap();
+            let path = write_file(docs.path(), "doc.md", "base");
+            let (mut app, _) = start_with(state.path(), &path);
+            let _ = send(&mut app, Message::DiscardParked);
+            type_text(&mut app, "edits ");
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            let (mut app, task) = App::with_services(
+                &options(false, Some(&path)),
+                Arc::new(crate::test_support::FakePlatform::default()),
+                Arc::new(FakeEngine::default()),
+                Some(state.path().to_owned()),
+            );
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "typed");
+            settle(&mut app, task);
+            assert_eq!(app.markdown().unwrap().text(), "typed");
+            assert_eq!(app.parked().unwrap().text, "edits base");
+        }
+
+        #[test]
+        fn a_second_instance_leaves_the_session_alone() {
+            let state = state_with_untitled();
+            let first = start(state.path());
+            assert_eq!(first.markdown().unwrap().text(), "parked text");
+            let before = fs::read(session_file(state.path())).unwrap();
+
+            let mut second = start(state.path());
+            assert_eq!(second.notice(), Some(view::SECOND_INSTANCE));
+            assert!(matches!(second.screen(), Screen::Empty));
+            assert!(!second.keeps_unsaved_work());
+            let _ = send(&mut second, Message::New);
+            type_text(&mut second, "second window");
+            pause(&mut second);
+            assert!(!send(&mut second, Message::CloseRequested), "asks instead");
+            assert_eq!(second.pending(), Some(PendingAction::Quit));
+            assert_eq!(fs::read(session_file(state.path())).unwrap(), before);
+
+            let _ = send(&mut second, Message::DismissNotice);
+            assert!(second.notice().is_none());
+            drop(first);
+        }
+
+        #[test]
+        fn a_second_instance_still_opens_its_file() {
+            let state = tempfile::tempdir().unwrap();
+            let docs = tempfile::tempdir().unwrap();
+            let path = write_file(docs.path(), "doc.md", "text");
+            let _first = start(state.path());
+            let (second, _) = start_with(state.path(), &path);
+            assert_eq!(second.markdown().unwrap().text(), "text");
+        }
+
+        #[test]
+        fn corrupt_session_data_is_skipped_with_a_notice() {
+            let state = tempfile::tempdir().unwrap();
+            fs::write(session_file(state.path()), "{ not json").unwrap();
+            let app = start(state.path());
+            assert!(matches!(app.screen(), Screen::Empty));
+            let notice = app.notice().unwrap();
+            assert!(
+                notice.starts_with("Could not restore the last session"),
+                "{notice}"
+            );
+            assert!(app.keeps_unsaved_work(), "hot exit still works");
+        }
+
+        #[test]
+        fn an_unusable_state_directory_turns_hot_exit_off() {
+            let parent = tempfile::tempdir().unwrap();
+            let state = write_file(parent.path(), "file-not-dir", "x");
+            let docs = tempfile::tempdir().unwrap();
+            let path = write_file(docs.path(), "doc.md", "text");
+            let (mut app, _) = start_with(&state, &path);
+            assert!(app.notice().unwrap().contains("could not use"));
+            assert_eq!(app.markdown().unwrap().text(), "text");
+            type_text(&mut app, "!");
+            assert!(!send(&mut app, Message::CloseRequested), "asks instead");
+        }
+
+        #[test]
+        fn failed_writes_show_an_error_and_closing_falls_back_to_asking() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            // A directory where the session file goes: every write fails.
+            fs::create_dir(session_file(state.path())).unwrap();
+            fs::write(session_file(state.path()).join("x"), "x").unwrap();
+
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "abc");
+            pause(&mut app);
+            let error = app.error().unwrap().to_owned();
+            assert!(error.starts_with(view::KEEP_FAILED), "{error}");
+            // Editing goes on.
+            type_text(&mut app, "d");
+            assert_eq!(app.markdown().unwrap().text(), "abcd");
+
+            // The final write fails too: ask instead of losing the text.
+            assert!(!send(&mut app, Message::CloseRequested));
+            assert_eq!(app.pending(), Some(PendingAction::Quit));
+            assert!(!app.keeps_unsaved_work());
+
+            // Once writing works again, closing keeps the document again.
+            fs::remove_dir_all(session_file(state.path())).unwrap();
+            let _ = send(&mut app, Message::CancelPending);
+            type_text(&mut app, "e");
+            pause(&mut app);
+            assert!(app.keeps_unsaved_work());
+            assert!(send(&mut app, Message::CloseRequested));
+        }
+
+        #[test]
+        fn discarding_after_a_failed_final_write_exits() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            fs::create_dir(session_file(state.path())).unwrap();
+            fs::write(session_file(state.path()).join("x"), "x").unwrap();
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "abc");
+            assert!(!send(&mut app, Message::CloseRequested));
+            assert!(send(&mut app, Message::DiscardAndContinue));
+        }
+
+        #[test]
+        fn the_tick_subscription_runs_only_while_changes_wait() {
+            use iced::futures::{StreamExt, executor::block_on, stream};
+            use iced_test::futures::subscription::into_recipes;
+
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            assert_eq!(into_recipes(app.subscription()).len(), 1, "events only");
+
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "x");
+            let mut recipes = into_recipes(app.subscription());
+            assert_eq!(recipes.len(), 2, "events and ticks");
+            let mut ticks = recipes.pop().unwrap().stream(stream::empty().boxed());
+            assert_eq!(block_on(ticks.next()), Some(Message::SessionTick));
+
+            pause(&mut app);
+            assert_eq!(into_recipes(app.subscription()).len(), 1, "written");
+        }
     }
 }

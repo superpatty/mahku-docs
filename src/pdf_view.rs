@@ -285,6 +285,7 @@ mod tests {
             },
             Arc::new(crate::test_support::FakePlatform::default()),
             Arc::new(FakeEngine::default()),
+            None,
         );
         // Still loading: no toolbar controls yet.
         let mut ui = simulator(app.view());

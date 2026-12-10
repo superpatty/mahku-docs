@@ -1,7 +1,9 @@
 //! An open Markdown document: editor buffer, saved baseline and preview.
 //!
 //! The document is dirty when the editor text differs from the text last
-//! loaded or saved, so undoing every change makes it clean again.
+//! loaded or saved, so undoing every change makes it clean again. A document
+//! restored from the hot-exit session whose file is missing or unreadable
+//! has no saved text at all and stays dirty until it is saved.
 //!
 //! The editor keeps each line's original ending (`\n`, `\r\n` or `\r`) and
 //! the presence or absence of a final newline, so text that was loaded and
@@ -28,7 +30,7 @@ pub struct MarkdownDoc {
     path: Option<PathBuf>,
     content: text_editor::Content,
     text: String,
-    saved: String,
+    saved: Option<String>,
     preview: markdown::Content,
 }
 
@@ -45,13 +47,23 @@ impl MarkdownDoc {
         Self::with_text(Some(path), text)
     }
 
+    /// A document restored from the hot-exit session: `text` in the editor,
+    /// `saved` the text its file counts as having (`None` if nothing on disk
+    /// matches, which keeps the document dirty).
+    #[must_use]
+    pub fn restored(path: Option<PathBuf>, text: String, saved: Option<String>) -> Self {
+        let mut doc = Self::with_text(path, text);
+        doc.saved = saved;
+        doc
+    }
+
     fn with_text(path: Option<PathBuf>, text: String) -> Self {
         Self {
             id: DocId::next(),
             path,
             content: text_editor::Content::with_text(&text),
             preview: preview::parse(&text),
-            saved: text.clone(),
+            saved: Some(text.clone()),
             text,
         }
     }
@@ -114,7 +126,35 @@ impl MarkdownDoc {
     /// Whether the text differs from what was last loaded or saved.
     #[must_use]
     pub fn is_dirty(&self) -> bool {
-        self.text != self.saved
+        self.saved.as_deref() != Some(self.text.as_str())
+    }
+
+    /// The text last loaded or saved, if any.
+    #[must_use]
+    pub fn saved_text(&self) -> Option<&str> {
+        self.saved.as_deref()
+    }
+
+    /// The cursor: line and byte column within the line.
+    #[must_use]
+    pub fn cursor(&self) -> (usize, usize) {
+        let position = self.content.cursor().position;
+        (position.line, position.column)
+    }
+
+    /// Moves the cursor to `line` and byte `column`. Positions outside the
+    /// text or inside a character are ignored.
+    pub fn set_cursor(&mut self, (line, column): (usize, usize)) {
+        let fits = self
+            .content
+            .line(line)
+            .is_some_and(|text| column <= text.text.len() && text.text.is_char_boundary(column));
+        if fits {
+            self.content.move_to(text_editor::Cursor {
+                position: text_editor::Position { line, column },
+                selection: None,
+            });
+        }
     }
 
     /// Applies an editor action. Edits update the text and re-render the
@@ -134,7 +174,7 @@ impl MarkdownDoc {
     /// The document stays dirty if it was edited after `text` was captured.
     pub fn mark_saved(&mut self, path: PathBuf, text: String) {
         self.path = Some(path);
-        self.saved = text;
+        self.saved = Some(text);
     }
 }
 
@@ -223,6 +263,40 @@ mod tests {
         doc.perform(Action::Edit(Edit::Backspace));
         assert_eq!(doc.text(), original);
         assert!(!doc.is_dirty());
+    }
+
+    #[test]
+    fn restored_documents_keep_text_and_saved_baseline() {
+        let doc = MarkdownDoc::restored(None, "draft".into(), Some(String::new()));
+        assert!(doc.is_dirty());
+        assert_eq!(doc.saved_text(), Some(""));
+        assert_eq!(doc.text(), "draft");
+        assert_eq!(plain_text(doc.preview()), "draft");
+
+        let clean = MarkdownDoc::restored(Some("a.md".into()), "x".into(), Some("x".into()));
+        assert!(!clean.is_dirty());
+
+        // Nothing on disk matches: dirty even when empty.
+        let mut gone = MarkdownDoc::restored(Some("a.md".into()), String::new(), None);
+        assert!(gone.is_dirty());
+        assert_eq!(gone.saved_text(), None);
+        gone.mark_saved("a.md".into(), String::new());
+        assert!(!gone.is_dirty());
+    }
+
+    #[test]
+    fn cursor_can_be_read_and_restored() {
+        let mut doc = MarkdownDoc::from_file("a.md".into(), "one\ntwö\n".into());
+        assert_eq!(doc.cursor(), (0, 0));
+        doc.set_cursor((1, 2));
+        assert_eq!(doc.cursor(), (1, 2));
+        // Out of range or inside a character: ignored.
+        for bad in [(1, 3), (1, 9), (7, 0)] {
+            doc.set_cursor(bad);
+            assert_eq!(doc.cursor(), (1, 2), "{bad:?}");
+        }
+        doc.set_cursor((1, 4));
+        assert_eq!(doc.cursor(), (1, 4));
     }
 
     #[test]

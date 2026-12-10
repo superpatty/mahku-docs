@@ -1821,6 +1821,8 @@ dependencies = [
  "png",
  "pulldown-cmark",
  "rfd",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 

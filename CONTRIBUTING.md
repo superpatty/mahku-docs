@@ -41,6 +41,7 @@ else lives in the library so it can be tested without a display.
 | `src/pdfium_engine.rs` | `PdfiumEngine`: the real engine on a background thread; finding and loading libpdfium |
 | `src/pdf_view.rs` | Rendering of the PDF screen: toolbar controls, page sheets, loading and error views |
 | `src/file_io.rs` | Byte-exact text file reading and writing, as functions and iced tasks |
+| `src/session.rs` | Hot exit: the state directory, the lock, `session.json` (atomic writes, corrupt data moved aside), checks against the file on disk, the write debounce (`Writer`) and its timer |
 | `src/platform.rs` | `Platform` trait: file dialogs and opening links (real impl: `rfd`, `open`) |
 | `src/shortcuts.rs` | Keyboard shortcuts and close requests mapped to messages |
 | `src/window_mode.rs` | Tasks that switch between windowed and fullscreen |
@@ -50,6 +51,22 @@ effects directly: return an iced `Task` and let the runtime run it. That keeps u
 logic testable, and the tests in `src/test_support.rs` show how to drive a task against a
 fake window. Dialogs and links go through the `Platform` trait; tests use the
 `FakePlatform` in `src/test_support.rs`, and file I/O is tested against temp files.
+
+Hot exit goes through `src/session.rs`, whose functions take the state directory as a
+parameter and do blocking I/O; `App` runs them as tasks (startup, writes) and keeps the
+debounce and write ordering in the pure `session::Writer`, driven by `Message::SessionTick`.
+Tests drive ticks by sending that message, so nothing sleeps.
+
+Tests must never read or write the real state directory (`~/.local/state/mahku-docs` on
+Linux), because it may hold someone's unsaved work:
+
+- `App::with_services(.., None)` turns hot exit off; `test_support::app_with` and
+  `app_with_engine` use it.
+- `test_support::app_with_state(options, dir)` turns it on with a temp directory.
+- `App::new` uses the real directory. Tests that call it (or `application()` and
+  `Program::boot`) must not run the returned startup task.
+- To try the real binary, point it at a temp directory:
+  `MAHKU_STATE_DIR=$(mktemp -d) cargo run`.
 
 PDFs go through the `PdfEngine` trait. Viewer logic (navigation, zoom, lazy rendering,
 stale results) is tested against the `FakeEngine` in `src/test_support.rs`, which needs no

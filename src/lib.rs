@@ -16,6 +16,7 @@ pub mod pdf_view;
 pub mod pdfium_engine;
 pub mod platform;
 pub mod preview;
+pub mod session;
 pub mod shortcuts;
 pub mod view;
 pub mod window_mode;
@@ -63,7 +64,8 @@ pub fn window_settings(options: &Options) -> window::Settings {
         size: DEFAULT_WINDOW_SIZE,
         min_size: Some(MIN_WINDOW_SIZE),
         fullscreen: options.fullscreen,
-        // Close requests reach `App::update`, which guards unsaved changes.
+        // Close requests reach `App::update`, which keeps unsaved work
+        // (hot exit) or asks to save it.
         exit_on_close_request: false,
         ..window::Settings::default()
     };
@@ -103,9 +105,9 @@ mod tests {
 
         assert!(!window.exit_on_close_request, "close requests are guarded");
 
-        let (state, task) = Program::boot(&app);
+        // The task opens the hot-exit session; it is not run here.
+        let (state, _task) = Program::boot(&app);
         assert!(!state.is_fullscreen());
-        assert_eq!(task.units(), 0);
     }
 
     #[test]

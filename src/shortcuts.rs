@@ -12,7 +12,7 @@
 //! - PageDown / PageUp / Home / End: next, previous, first and last PDF page,
 //!   when no widget handled the key (the editor uses them for the cursor).
 //! - A window close request becomes [`Message::CloseRequested`], so unsaved
-//!   changes can be guarded, and a scale-factor change becomes
+//!   changes can be kept (hot exit) or guarded, and a scale-factor change becomes
 //!   [`Message::ScaleFactorChanged`], so PDF pages stay sharp.
 //!
 //! Auto-repeated key presses are ignored, so holding a key does not flicker

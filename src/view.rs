@@ -2,8 +2,9 @@
 //!
 //! Every screen has a toolbar (file commands; for Markdown also Save, the
 //! document status and view-mode buttons; for PDF the page and zoom
-//! controls), then the unsaved-changes prompt and the error message when
-//! there is one, then the body:
+//! controls), then the bars that apply: the unsaved-changes prompt, the
+//! hot-exit bars (a restored file changed on disk; a document from the last
+//! session is parked), a notice and the error message. Then the body:
 //!
 //! - no document: a welcome screen explaining how to open one;
 //! - Markdown: editor and live preview, side by side with a draggable divider
@@ -21,6 +22,7 @@ use iced::{Center, Element, Fill, Font};
 use crate::app::{App, Message, Pane, PendingAction, Screen, ViewMode};
 use crate::document::Document;
 use crate::markdown_doc::MarkdownDoc;
+use crate::session::{Conflict, StoredDoc};
 use crate::{pdf_view, preview, shortcuts};
 
 /// Text shown in the empty state to explain how to open a file.
@@ -57,6 +59,32 @@ pub const CANCEL: &str = "Cancel";
 /// Label of the button that hides the error message.
 pub const DISMISS: &str = "Dismiss";
 
+/// Label of the button that hides the notice.
+pub const HIDE: &str = "Hide";
+
+/// Conflict bar: keep the restored unsaved edits.
+pub const KEEP_EDITS: &str = "Keep my unsaved edits";
+
+/// Conflict bar: load the file from disk instead.
+pub const LOAD_DISK: &str = "Load the version on disk";
+
+/// Parked-document bar: restore the document from the last session.
+pub const RESTORE_PARKED: &str = "Restore it";
+
+/// Parked-document bar: discard the document from the last session.
+pub const DISCARD_PARKED: &str = "Discard it";
+
+/// Notice shown when another instance owns the hot-exit session.
+pub const SECOND_INSTANCE: &str = "Another Mahku Docs window keeps the unsaved work for the next \
+     start. This one does not: closing it asks to save.";
+
+/// Notice shown when there is no state directory to keep unsaved work in.
+pub const NO_STATE_DIR: &str = "Unsaved work is not kept when closing: no state directory \
+     (set MAHKU_STATE_DIR or HOME). Closing asks to save.";
+
+/// Start of the error shown when the hot-exit session cannot be written.
+pub const KEEP_FAILED: &str = "Could not keep unsaved changes for the next start";
+
 /// Renders the whole window.
 #[must_use]
 pub fn view(app: &App) -> Element<'_, Message> {
@@ -64,6 +92,15 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
     if let Some(action) = app.pending() {
         page = page.push(prompt(app, action));
+    }
+    if let Some(conflict) = app.disk_conflict() {
+        page = page.push(conflict_bar(app, conflict));
+    }
+    if let Some(parked) = app.parked() {
+        page = page.push(parked_bar(parked));
+    }
+    if let Some(notice) = app.notice() {
+        page = page.push(notice_bar(notice));
     }
     if let Some(error) = app.error() {
         page = page.push(error_banner(error));
@@ -86,6 +123,32 @@ pub fn prompt_text(app: &App, action: PendingAction) -> String {
         .markdown()
         .map_or_else(|| "the document".to_owned(), MarkdownDoc::display_name);
     format!("Save changes to {name} before {}?", action.description())
+}
+
+/// The conflict bar's text for the document `name`.
+#[must_use]
+pub fn conflict_text(name: &str, conflict: &Conflict) -> String {
+    match conflict {
+        Conflict::Changed => format!(
+            "{name} changed on disk after your unsaved edits were kept. Showing your edits."
+        ),
+        Conflict::Missing => format!(
+            "{name} no longer exists on disk. Showing your unsaved edits; save to create it again."
+        ),
+        Conflict::Unreadable(error) => {
+            format!("{name} could not be read from disk ({error}). Showing your unsaved edits.")
+        }
+    }
+}
+
+/// The parked-document bar's text.
+#[must_use]
+pub fn parked_text(parked: &StoredDoc) -> String {
+    format!(
+        "Unsaved changes to {} from your last session are kept. Until you restore or discard \
+         them, closing asks to save this document.",
+        parked.display_name()
+    )
 }
 
 fn toolbar(app: &App) -> Element<'_, Message> {
@@ -156,6 +219,64 @@ fn prompt(app: &App, action: PendingAction) -> Element<'_, Message> {
     .padding([6, 8])
     .width(Fill)
     .style(container::warning)
+    .into()
+}
+
+fn conflict_bar<'a>(app: &'a App, conflict: &'a Conflict) -> Element<'a, Message> {
+    let name = app
+        .markdown()
+        .map_or_else(|| "The document".to_owned(), MarkdownDoc::display_name);
+    let mut bar = row![
+        // Fill: long text wraps instead of pushing the buttons out.
+        text(conflict_text(&name, conflict)).width(Fill),
+        button(KEEP_EDITS).on_press(Message::KeepMyEdits),
+    ];
+    if *conflict == Conflict::Changed {
+        bar = bar.push(
+            button(LOAD_DISK)
+                .style(button::danger)
+                .on_press(Message::LoadDiskVersion),
+        );
+    }
+    container(bar.spacing(8).align_y(Center))
+        .padding([6, 8])
+        .width(Fill)
+        .style(container::warning)
+        .into()
+}
+
+fn parked_bar(parked: &StoredDoc) -> Element<'_, Message> {
+    container(
+        row![
+            text(parked_text(parked)).width(Fill),
+            button(RESTORE_PARKED).on_press(Message::RestoreParked),
+            button(DISCARD_PARKED)
+                .style(button::danger)
+                .on_press(Message::DiscardParked),
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .padding([6, 8])
+    .width(Fill)
+    .style(container::secondary)
+    .into()
+}
+
+fn notice_bar(notice: &str) -> Element<'_, Message> {
+    container(
+        row![
+            text(notice).width(Fill),
+            button(HIDE)
+                .style(button::secondary)
+                .on_press(Message::DismissNotice),
+        ]
+        .spacing(8)
+        .align_y(Center),
+    )
+    .padding([6, 8])
+    .width(Fill)
+    .style(container::secondary)
     .into()
 }
 
@@ -248,7 +369,7 @@ mod tests {
     use super::*;
     use crate::cli::Options;
     use crate::preview::plain_text;
-    use crate::test_support::{app_with, send};
+    use crate::test_support::{app_with, app_with_state, send};
     use iced_test::{selector, simulator};
     use std::fs;
     use std::path::Path;
@@ -453,6 +574,105 @@ mod tests {
         assert!(ui.find("photo.png").is_ok());
         assert!(ui.find("Unsupported file type").is_ok());
         assert!(ui.find(UNSUPPORTED_HINT).is_ok());
+    }
+
+    /// A state dir whose stored edits of `notes.md` ("base" plus "!") are
+    /// followed by `change` to the file on disk.
+    fn conflicted(change: impl FnOnce(&Path)) -> (App, tempfile::TempDir, tempfile::TempDir) {
+        let (state, docs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let path = docs.path().join("notes.md");
+        fs::write(&path, "base").unwrap();
+        let (mut app, _) = app_with_state(
+            &Options {
+                fullscreen: false,
+                file: Some(path.clone()),
+            },
+            state.path(),
+        );
+        let _ = send(
+            &mut app,
+            Message::Edit(text_editor::Action::Edit(text_editor::Edit::Insert('!'))),
+        );
+        assert!(send(&mut app, Message::CloseRequested));
+        drop(app);
+        change(&path);
+        let (app, _) = app_with_state(&Options::default(), state.path());
+        (app, state, docs)
+    }
+
+    #[test]
+    fn conflict_bar_offers_both_versions() {
+        let (app, _state, _docs) = conflicted(|path| fs::write(path, "theirs").unwrap());
+        let expected = conflict_text("notes.md", &Conflict::Changed);
+        let mut ui = simulator(app.view());
+        assert!(ui.find(expected.as_str()).is_ok());
+        drop(ui);
+        assert_eq!(click(&app, KEEP_EDITS), vec![Message::KeepMyEdits]);
+        assert_eq!(click(&app, LOAD_DISK), vec![Message::LoadDiskVersion]);
+    }
+
+    #[test]
+    fn conflict_bar_for_a_missing_file_only_keeps() {
+        let (app, _state, _docs) = conflicted(|path| fs::remove_file(path).unwrap());
+        let expected = conflict_text("notes.md", &Conflict::Missing);
+        let mut ui = simulator(app.view());
+        assert!(ui.find(expected.as_str()).is_ok());
+        assert!(ui.find(KEEP_EDITS).is_ok());
+        assert!(ui.find(LOAD_DISK).is_err());
+    }
+
+    #[test]
+    fn conflict_texts() {
+        assert_eq!(
+            conflict_text("a.md", &Conflict::Changed),
+            "a.md changed on disk after your unsaved edits were kept. Showing your edits."
+        );
+        assert!(conflict_text("a.md", &Conflict::Missing).starts_with("a.md no longer exists"));
+        let unreadable = Conflict::Unreadable(crate::file_io::FileError::PermissionDenied);
+        assert_eq!(
+            conflict_text("a.md", &unreadable),
+            "a.md could not be read from disk (permission denied). Showing your unsaved edits."
+        );
+    }
+
+    #[test]
+    fn parked_bar_offers_restore_and_discard() {
+        let state = tempfile::tempdir().unwrap();
+        let (mut app, _) = app_with_state(&Options::default(), state.path());
+        let _ = send(&mut app, Message::New);
+        let _ = send(
+            &mut app,
+            Message::Edit(text_editor::Action::Edit(text_editor::Edit::Insert('x'))),
+        );
+        assert!(send(&mut app, Message::CloseRequested));
+        drop(app);
+
+        let (app, _) = app_with_state(
+            &Options {
+                fullscreen: false,
+                file: Some("photo.png".into()),
+            },
+            state.path(),
+        );
+        let parked = app.parked().expect("parked");
+        let expected = parked_text(parked);
+        assert!(expected.starts_with("Unsaved changes to Untitled from your last session"));
+        let mut ui = simulator(app.view());
+        assert!(ui.find(expected.as_str()).is_ok());
+        drop(ui);
+        assert_eq!(click(&app, RESTORE_PARKED), vec![Message::RestoreParked]);
+        assert_eq!(click(&app, DISCARD_PARKED), vec![Message::DiscardParked]);
+    }
+
+    #[test]
+    fn notice_bar_can_be_hidden() {
+        let state = tempfile::tempdir().unwrap();
+        let (_first, _) = app_with_state(&Options::default(), state.path());
+        let (second, _) = app_with_state(&Options::default(), state.path());
+        let mut ui = simulator(second.view());
+        assert!(ui.find(SECOND_INSTANCE).is_ok());
+        drop(ui);
+        assert_eq!(click(&second, HIDE), vec![Message::DismissNotice]);
     }
 
     #[test]

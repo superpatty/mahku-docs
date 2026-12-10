@@ -304,9 +304,23 @@ pub fn app_with_engine<E: PdfEngine + 'static>(
     engine: Arc<E>,
 ) -> (App, Arc<FakePlatform>, Arc<E>) {
     let platform = Arc::new(FakePlatform::default());
-    let (mut app, task) = App::with_services(options, platform.clone(), engine.clone());
+    let (mut app, task) = App::with_services(options, platform.clone(), engine.clone(), None);
     settle(&mut app, task);
     (app, platform, engine)
+}
+
+/// An app on a fake desktop with hot exit on, keeping its session in `dir`,
+/// with its startup task already run.
+pub fn app_with_state(options: &Options, dir: &Path) -> (App, Arc<FakePlatform>) {
+    let platform = Arc::new(FakePlatform::default());
+    let (mut app, task) = App::with_services(
+        options,
+        platform.clone(),
+        Arc::new(FakeEngine::default()),
+        Some(dir.to_owned()),
+    );
+    settle(&mut app, task);
+    (app, platform)
 }
 
 /// Feeds `message` to `app` and runs every resulting task (and the tasks of

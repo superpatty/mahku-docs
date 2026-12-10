@@ -78,7 +78,7 @@ fn the_app_shows_how_to_get_pdfium() {
         file: Some(fixture()),
     };
     let (engine, _dir) = nowhere();
-    let (mut app, task) = App::with_services(&options, Arc::new(System), Arc::new(engine));
+    let (mut app, task) = App::with_services(&options, Arc::new(System), Arc::new(engine), None);
     settle(&mut app, task);
 
     let pdf = app.pdf().expect("PDF screen");
