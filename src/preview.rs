@@ -122,7 +122,15 @@ pub fn link_target(link: &str, base: Option<&Path>) -> Option<String> {
     }
 
     let path = link.split(['#', '?']).next().unwrap_or(link);
-    let path = Path::new(path);
+    // Links separate folders with `/`. Windows accepts both separators, but
+    // joined to a base such as `C:\docs` that gives a mixed `C:\docs\a/b.md`,
+    // which some programs that open it do not understand: use `\` throughout.
+    let path = if cfg!(windows) {
+        Cow::Owned(path.replace('/', "\\"))
+    } else {
+        Cow::Borrowed(path)
+    };
+    let path = Path::new(path.as_ref());
     if path.is_absolute() {
         Some(path.display().to_string())
     } else {
@@ -293,18 +301,23 @@ mod tests {
 
     #[test]
     fn relative_links_resolve_against_the_document_directory() {
-        let base = Path::new("/home/me/docs");
+        let base = std::env::temp_dir().join("docs");
+        let target = |link| link_target(link, Some(&base));
+        let expected = |path: PathBuf| Some(path.display().to_string());
         assert_eq!(
-            link_target("guide/intro.md#setup", Some(base)),
-            Some(
-                PathBuf::from("/home/me/docs/guide/intro.md")
-                    .display()
-                    .to_string()
-            )
+            target("guide/intro.md#setup"),
+            expected(base.join("guide").join("intro.md"))
         );
+        assert_eq!(
+            target("../other/notes.md?x=1"),
+            expected(base.join("..").join("other").join("notes.md"))
+        );
+        assert_eq!(target("intro.md"), expected(base.join("intro.md")));
         assert_eq!(link_target("intro.md?x=1", None), None);
     }
 
+    /// Unix paths: `/` starts an absolute path, and a single-letter "scheme"
+    /// is just part of a file name. Only true on Unix.
     #[cfg(unix)]
     #[test]
     fn absolute_paths_and_drive_letters() {
@@ -324,6 +337,36 @@ mod tests {
         assert_eq!(
             link_target("a_b:c", Some(Path::new("/d"))).as_deref(),
             Some("/d/a_b:c")
+        );
+    }
+
+    /// Windows paths: drive letters and UNC shares are absolute, `/` starts a
+    /// path on the base's drive, and the target uses `\` throughout. Only
+    /// true on Windows.
+    #[cfg(windows)]
+    #[test]
+    fn absolute_paths_and_drive_letters() {
+        let base = Some(Path::new(r"C:\docs"));
+        for (link, expected) in [
+            ("guide/intro.md#setup", r"C:\docs\guide\intro.md"),
+            (r"guide\intro.md", r"C:\docs\guide\intro.md"),
+            ("../other/notes.md", r"C:\docs\..\other\notes.md"),
+            ("/top/x.md", r"C:\top\x.md"),
+            ("D:/x/y.md", r"D:\x\y.md"),
+            (r"D:\x\y.md", r"D:\x\y.md"),
+            ("//server/share/x.md", r"\\server\share\x.md"),
+            ("1x:y", r"C:\docs\1x:y"),
+        ] {
+            assert_eq!(link_target(link, base).as_deref(), Some(expected), "{link}");
+        }
+        assert_eq!(
+            link_target("D:/x/y.md", None).as_deref(),
+            Some(r"D:\x\y.md")
+        );
+        // A verbatim base, where `/` is not a separator.
+        assert_eq!(
+            link_target("a/b.md", Some(Path::new(r"\\?\C:\docs"))).as_deref(),
+            Some(r"\\?\C:\docs\a\b.md")
         );
     }
 
