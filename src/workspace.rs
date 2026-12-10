@@ -22,11 +22,15 @@
 //! ```
 //!
 //! Expanded folders are stored relative to the folder. A path that is not
-//! valid Unicode is stored as `{ "bytes": [...] }` instead (Unix).
+//! valid Unicode is stored as `{ "bytes": [...] }` instead (Unix). When read
+//! back, an expanded folder must be plain names under the folder: anything
+//! that could point elsewhere (an absolute path, a root, a drive or share
+//! prefix, `.` or `..`) is dropped.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -170,8 +174,7 @@ fn decode(bytes: &[u8]) -> Result<SidebarState, String> {
             .expanded
             .into_iter()
             .filter_map(StoredPath::into_path)
-            .filter(|relative| relative.is_relative())
-            .map(|relative| root.join(relative))
+            .filter_map(|relative| inside(root, &relative))
             .collect(),
         None => Vec::new(),
     };
@@ -181,6 +184,35 @@ fn decode(bytes: &[u8]) -> Result<SidebarState, String> {
         collapsed: file.collapsed,
         width: file.width.clamp(sidebar::MIN_WIDTH, sidebar::MAX_WIDTH),
     })
+}
+
+/// `relative` under `root`, if it is one or more plain names, so the result
+/// is inside `root` on every platform. `Path::is_relative` is not enough:
+/// on Windows `\etc` and `C:x` are relative but joining them leaves `root`,
+/// and `..` is relative everywhere. Built name by name, so the result uses
+/// the platform's separator whatever the file says.
+fn inside(root: &Path, relative: &Path) -> Option<PathBuf> {
+    let mut components = relative.components().peekable();
+    components.peek()?;
+    let mut path = root.to_owned();
+    for component in components {
+        match component {
+            Component::Normal(name) if is_plain_name(name) => path.push(name),
+            _ => return None,
+        }
+    }
+    Some(path)
+}
+
+/// Whether `name` is a single plain name on its own too. On Windows a later
+/// component such as `C:x` parses as a name, but pushing it would replace
+/// the whole path.
+fn is_plain_name(name: &OsStr) -> bool {
+    let mut components = Path::new(name).components();
+    matches!(
+        (components.next(), components.next()),
+        (Some(Component::Normal(_)), None)
+    )
 }
 
 /// The path of `folder.json` in the store's directory.
@@ -260,7 +292,7 @@ mod tests {
     fn state(folder: &Path) -> SidebarState {
         SidebarState {
             folder: Some(folder.to_owned()),
-            expanded: vec![folder.join("a"), folder.join("a/b c")],
+            expanded: vec![folder.join("a"), folder.join("a").join("b c")],
             collapsed: true,
             width: 321.5,
         }
@@ -293,28 +325,97 @@ mod tests {
         original.expanded.push(PathBuf::from("/elsewhere"));
         original.expanded.push(docs.path().to_owned());
         let text = String::from_utf8(encode(&original)).unwrap();
-        assert!(text.contains("\"a/b c\""), "{text}");
+        // Stored with the platform's separator (`a/b c` on Unix, `a\b c` on Windows).
+        let stored = serde_json::to_string(&Path::new("a").join("b c")).unwrap();
+        assert!(text.contains(&stored), "{text}");
         assert!(!text.contains("elsewhere"), "{text}");
         let decoded = decode(text.as_bytes()).unwrap();
-        assert_eq!(
-            decoded.expanded,
-            vec![docs.path().join("a"), docs.path().join("a/b c")]
-        );
+        assert_eq!(decoded.expanded, state(docs.path()).expanded);
+    }
+
+    /// `folder.json` with `expanded` set to `paths` under the folder `root`.
+    fn with_expanded(root: &Path, paths: &[&str]) -> Vec<u8> {
+        let expanded: Vec<_> = paths
+            .iter()
+            .map(|path| serde_json::json!({ "path": path }))
+            .collect();
+        serde_json::to_vec(&serde_json::json!({
+            "format": 1,
+            "folder": { "path": root },
+            "expanded": expanded,
+        }))
+        .unwrap()
     }
 
     #[test]
     fn absolute_expanded_paths_and_odd_widths_are_not_trusted() {
-        let decoded = decode(
-            br#"{"format": 1, "folder": {"path": "/r"},
-                 "expanded": [{"path": "/etc"}, {"path": "ok"}, {}], "width": 99999}"#,
-        )
-        .unwrap();
-        assert_eq!(decoded.expanded, vec![PathBuf::from("/r/ok")]);
+        let root = std::env::temp_dir().join("r");
+        let absolute = std::env::temp_dir().join("etc");
+        let json = serde_json::json!({
+            "format": 1,
+            "folder": { "path": root },
+            "expanded": [{ "path": absolute }, { "path": "ok" }, {}],
+            "width": 99999,
+        });
+        let decoded = decode(&serde_json::to_vec(&json).unwrap()).unwrap();
+        assert_eq!(decoded.expanded, vec![root.join("ok")]);
         assert!((decoded.width - sidebar::MAX_WIDTH).abs() < f32::EPSILON);
         let decoded = decode(br#"{"format": 1, "width": 1}"#).unwrap();
         assert!((decoded.width - sidebar::MIN_WIDTH).abs() < f32::EPSILON);
         let decoded = decode(br#"{"format": 1, "expanded": [{"path": "x"}]}"#).unwrap();
         assert_eq!(decoded, SidebarState::default());
+    }
+
+    /// Expanded folders that would leave the folder are dropped, whatever
+    /// the platform; plain names are kept, joined with its separator.
+    #[test]
+    fn expanded_folders_must_stay_inside_the_folder() {
+        let root = std::env::temp_dir().join("r");
+        let rejected = ["", "..", "../x", "a/..", "a/../../x", "./a", "/etc", "/"];
+        let decoded = decode(&with_expanded(&root, &rejected)).unwrap();
+        assert_eq!(decoded.expanded, Vec::<PathBuf>::new());
+
+        let decoded = decode(&with_expanded(&root, &["a", "a/b c", "a//b/"])).unwrap();
+        let a_b = root.join("a").join("b");
+        assert_eq!(
+            decoded.expanded,
+            vec![root.join("a"), root.join("a").join("b c"), a_b.clone()]
+        );
+        assert_eq!(
+            decoded.expanded[2].as_os_str(),
+            a_b.as_os_str(),
+            "native separators"
+        );
+    }
+
+    /// Windows has more ways out: a root without a drive, drive-relative and
+    /// absolute drive paths, UNC shares, verbatim paths, `\` before `..`, and
+    /// a drive hidden in a later component. Only Windows parses these so.
+    #[cfg(windows)]
+    #[test]
+    fn windows_expanded_folders_must_stay_inside_the_folder() {
+        let root = PathBuf::from(r"C:\notes");
+        let rejected = [
+            r"\etc",
+            r"C:\x",
+            "C:x",
+            "C:/x",
+            "D:",
+            r"\\server\share\x",
+            "//server/share/x",
+            r"\\?\C:\x",
+            r"\\.\C:\x",
+            r"a\..\..\x",
+            r"a\C:x",
+            "a/D:/x",
+        ];
+        let decoded = decode(&with_expanded(&root, &rejected)).unwrap();
+        assert_eq!(decoded.expanded, Vec::<PathBuf>::new());
+
+        let decoded = decode(&with_expanded(&root, &[r"a\b", "a/b"])).unwrap();
+        let expected = PathBuf::from(r"C:\notes\a\b");
+        assert_eq!(decoded.expanded, vec![expected.clone(), expected.clone()]);
+        assert_eq!(decoded.expanded[1].as_os_str(), expected.as_os_str());
     }
 
     #[cfg(unix)]
