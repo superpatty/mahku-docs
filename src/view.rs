@@ -118,7 +118,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
 
 /// The `prompt` text for an action held by the unsaved-changes guard.
 #[must_use]
-pub fn prompt_text(app: &App, action: PendingAction) -> String {
+pub fn prompt_text(app: &App, action: &PendingAction) -> String {
     let name = app
         .markdown()
         .map_or_else(|| "the document".to_owned(), MarkdownDoc::display_name);
@@ -200,7 +200,7 @@ fn markdown_controls<'a>(app: &'a App, bar: Row<'a, Message>) -> Row<'a, Message
     bar
 }
 
-fn prompt(app: &App, action: PendingAction) -> Element<'_, Message> {
+fn prompt<'a>(app: &'a App, action: &PendingAction) -> Element<'a, Message> {
     container(
         row![
             text(prompt_text(app, action)),
@@ -534,7 +534,7 @@ mod tests {
         let _ = send(&mut app, Message::CloseRequested);
 
         let expected = "Save changes to notes.md before closing?";
-        assert_eq!(prompt_text(&app, PendingAction::Quit), expected);
+        assert_eq!(prompt_text(&app, &PendingAction::Quit), expected);
         let mut ui = simulator(app.view());
         assert!(ui.find(expected).is_ok());
         drop(ui);
@@ -551,7 +551,7 @@ mod tests {
     fn prompt_text_without_a_document() {
         let app = app(None);
         assert_eq!(
-            prompt_text(&app, PendingAction::New),
+            prompt_text(&app, &PendingAction::New),
             "Save changes to the document before starting a new document?"
         );
     }
@@ -673,6 +673,28 @@ mod tests {
         assert!(ui.find(SECOND_INSTANCE).is_ok());
         drop(ui);
         assert_eq!(click(&second, HIDE), vec![Message::DismissNotice]);
+    }
+
+    /// A short document that shows off the preview, for the README
+    /// screenshot.
+    const SAMPLE: &str = "# Field notes\n\nMahku Docs shows **Markdown** with a *live* preview.\n\n\
+        ## To do\n\n- [x] Draft the outline\n- [ ] Add ~~old~~ new figures\n\n\
+        | Site | Samples |\n|------|--------:|\n| North | 12 |\n| South | 9 |\n\n\
+        ```rust\nfn main() {\n    println!(\"hello\");\n}\n```\n\n\
+        > Saved byte for byte. See [the docs](https://example.org).\n";
+
+    /// `MAHKU_SNAPSHOT_DIR=dir cargo test snapshot_of_the_markdown` writes
+    /// `dir/markdown-tiny-skia.png`, the README's Markdown screenshot.
+    #[test]
+    fn snapshot_of_the_markdown_split_view() {
+        let (app, _dir) = markdown_app(SAMPLE);
+        let (dir, _temp) = crate::test_support::snapshot_dir();
+        let _ = fs::remove_file(dir.join("markdown-tiny-skia.png"));
+        assert!(plain_text(app.markdown().unwrap().preview()).starts_with("Field notes\n"));
+        let mut ui = simulator(app.view());
+        let snapshot = ui.snapshot(&iced::Theme::Light).unwrap();
+        assert!(snapshot.matches_image(dir.join("markdown.png")).unwrap());
+        assert!(dir.join("markdown-tiny-skia.png").exists());
     }
 
     #[test]

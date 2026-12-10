@@ -1,4 +1,4 @@
-//! Global keyboard shortcuts.
+//! Global keyboard shortcuts and window events.
 //!
 //! - F11 toggles fullscreen, even when a widget (such as the text editor) has
 //!   focus and consumed the key event.
@@ -11,9 +11,13 @@
 //!   editor's key binding ([`editor_binding`]) leaves them alone.
 //! - PageDown / PageUp / Home / End: next, previous, first and last PDF page,
 //!   when no widget handled the key (the editor uses them for the cursor).
+//!   Up / Down scroll the PDF a little, likewise.
 //! - A window close request becomes [`Message::CloseRequested`], so unsaved
 //!   changes can be kept (hot exit) or guarded, and a scale-factor change becomes
 //!   [`Message::ScaleFactorChanged`], so PDF pages stay sharp.
+//! - A file dropped on the window becomes [`Message::FileDropped`]; files
+//!   dragged over the window or leaving it become [`Message::FilesDragged`],
+//!   which marks the start of a new drop.
 //!
 //! Auto-repeated key presses are ignored, so holding a key does not flicker
 //! the window or open a dialog repeatedly.
@@ -46,6 +50,10 @@ pub fn from_event(event: Event, status: event::Status, _window: window::Id) -> O
         Event::Window(window::Event::Rescaled(scale_factor)) => {
             Some(Message::ScaleFactorChanged(scale_factor))
         }
+        Event::Window(window::Event::FileDropped(path)) => Some(Message::FileDropped(path)),
+        Event::Window(window::Event::FileHovered(_) | window::Event::FilesHoveredLeft) => {
+            Some(Message::FilesDragged)
+        }
         _ => None,
     }
 }
@@ -73,6 +81,8 @@ pub fn from_key(
             Named::PageUp => Some(Message::PreviousPage),
             Named::Home => Some(Message::FirstPage),
             Named::End => Some(Message::LastPage),
+            Named::ArrowUp => Some(Message::ScrollUp),
+            Named::ArrowDown => Some(Message::ScrollDown),
             _ => None,
         },
         _ => None,
@@ -256,6 +266,8 @@ mod tests {
             (Named::PageUp, Message::PreviousPage),
             (Named::Home, Message::FirstPage),
             (Named::End, Message::LastPage),
+            (Named::ArrowUp, Message::ScrollUp),
+            (Named::ArrowDown, Message::ScrollDown),
         ] {
             let event = press(Key::Named(key), Modifiers::empty(), false);
             assert_eq!(shortcut(event.clone(), Ignored), Some(expected));
@@ -271,6 +283,26 @@ mod tests {
             shortcut(Event::Window(window::Event::Rescaled(2.0)), Ignored),
             Some(Message::ScaleFactorChanged(2.0))
         );
+    }
+
+    #[test]
+    fn dropped_and_dragged_files_are_reported() {
+        assert_eq!(
+            shortcut(
+                Event::Window(window::Event::FileDropped("/docs/a.md".into())),
+                Ignored
+            ),
+            Some(Message::FileDropped("/docs/a.md".into()))
+        );
+        for event in [
+            window::Event::FileHovered("/docs/a.md".into()),
+            window::Event::FilesHoveredLeft,
+        ] {
+            assert_eq!(
+                shortcut(Event::Window(event), Ignored),
+                Some(Message::FilesDragged)
+            );
+        }
     }
 
     #[test]

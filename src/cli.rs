@@ -120,9 +120,17 @@ Options:
   -h, --help        Print help
   -V, --version     Print version
 
-Keys:
-  F11  Toggle fullscreen
-  Esc  Leave fullscreen
+Keys (Cmd instead of Ctrl on macOS):
+  Ctrl+N, Ctrl+O        New Markdown document, open a file
+  Ctrl+S, Ctrl+Shift+S  Save, save as
+  Ctrl+E                Cycle view: split, editor, preview
+  PageUp, PageDown      Previous, next PDF page
+  Home, End             First, last PDF page
+  Up, Down              Scroll the PDF
+  Ctrl+=, Ctrl+-        Zoom the PDF in, out
+  Ctrl+0                Fit the PDF to the window width
+  F11                   Toggle fullscreen
+  Esc                   Leave fullscreen
 ",
         name = crate::APP_NAME,
         version = env!("CARGO_PKG_VERSION"),
@@ -272,6 +280,7 @@ mod tests {
         assert!(help.contains("Usage: mahku [OPTIONS] [FILE]"));
         assert!(help.contains("--fullscreen"));
         assert!(help.contains("F11"));
+        assert!(help.contains("Ctrl+Shift+S"));
         assert_eq!(version(), format!("mahku {}", env!("CARGO_PKG_VERSION")));
     }
 }

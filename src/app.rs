@@ -92,6 +92,12 @@ pub enum Message {
     SaveAs,
     /// The user closed the window.
     CloseRequested,
+    /// Files are being dragged over the window, or the drag left it: the
+    /// next dropped file belongs to a new drop.
+    FilesDragged,
+    /// A file was dropped on the window. Only the first file of a drop is
+    /// opened (this is a single-document app); the rest are ignored.
+    FileDropped(PathBuf),
 
     /// The open dialog finished; `None` if cancelled.
     OpenPathPicked(Option<PathBuf>),
@@ -159,6 +165,10 @@ pub enum Message {
     FirstPage,
     /// Show the last PDF page (End).
     LastPage,
+    /// Scroll the PDF up a little (Up arrow).
+    ScrollUp,
+    /// Scroll the PDF down a little (Down arrow).
+    ScrollDown,
     /// Zoom in one step (Ctrl+=).
     ZoomIn,
     /// Zoom out one step (Ctrl+-).
@@ -240,12 +250,14 @@ pub enum Pane {
 }
 
 /// An action that would replace or close the open document.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PendingAction {
     /// Start a new document.
     New,
-    /// Open another file.
+    /// Pick another file to open.
     Open,
+    /// Open this file (dropped on the window).
+    OpenFile(PathBuf),
     /// Quit the application.
     Quit,
     /// Restore the parked document from the last session.
@@ -255,10 +267,10 @@ pub enum PendingAction {
 impl PendingAction {
     /// What the action does, for the prompt ("before ...").
     #[must_use]
-    pub fn description(self) -> &'static str {
+    pub fn description(&self) -> &'static str {
         match self {
             Self::New => "starting a new document",
-            Self::Open => "opening another file",
+            Self::Open | Self::OpenFile(_) => "opening another file",
             Self::Quit => "closing",
             Self::Restore => "restoring the document from your last session",
         }
@@ -334,6 +346,9 @@ pub struct App {
     engine: Arc<dyn PdfEngine>,
     hot_exit: HotExit,
     notice: Option<String>,
+    /// A file of the current drop was already taken; the drop's other files
+    /// are ignored until the next drag starts.
+    drop_taken: bool,
 }
 
 impl fmt::Debug for App {
@@ -359,6 +374,9 @@ fn focus_editor() -> Task<Message> {
 
 /// The initial share of the width given to the editor.
 pub const INITIAL_SPLIT_RATIO: f32 = 0.5;
+
+/// How far the arrow keys scroll the PDF, in logical pixels.
+pub const SCROLL_STEP: f32 = 48.0;
 
 impl App {
     /// Creates the initial state from the command-line options, using the
@@ -407,6 +425,7 @@ impl App {
             engine,
             hot_exit: HotExit::default(),
             notice: None,
+            drop_taken: false,
         };
         let Some(dir) = state_dir else {
             let task = match options.file.clone() {
@@ -493,8 +512,8 @@ impl App {
 
     /// The action waiting on the unsaved-changes prompt, if any.
     #[must_use]
-    pub fn pending(&self) -> Option<PendingAction> {
-        self.pending
+    pub fn pending(&self) -> Option<&PendingAction> {
+        self.pending.as_ref()
     }
 
     /// The error message being shown, if any.
@@ -576,6 +595,7 @@ impl App {
             Message::New => self.guard(PendingAction::New),
             Message::Open => self.guard(PendingAction::Open),
             Message::CloseRequested => self.close_requested(),
+            message @ (Message::FilesDragged | Message::FileDropped(_)) => self.file_drop(message),
             Message::Save => self.save(false),
             Message::SaveAs => self.save(true),
 
@@ -646,6 +666,8 @@ impl App {
             | Message::PreviousPage
             | Message::FirstPage
             | Message::LastPage
+            | Message::ScrollUp
+            | Message::ScrollDown
             | Message::ZoomIn
             | Message::ZoomOut
             | Message::ZoomFitWidth
@@ -841,6 +863,21 @@ impl App {
         ))
     }
 
+    /// Drag and drop: a dropped file opens through the same guard as Open,
+    /// unless another file of the same drop was taken already.
+    fn file_drop(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::FileDropped(path) if !std::mem::replace(&mut self.drop_taken, true) => {
+                self.guard(PendingAction::OpenFile(path))
+            }
+            Message::FilesDragged => {
+                self.drop_taken = false;
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
     /// The user closed the window: keep the document (hot exit) or ask.
     fn close_requested(&mut self) -> Task<Message> {
         if self.hot_exit.keeps_on_close() {
@@ -923,6 +960,8 @@ impl App {
             Message::PreviousPage => self.with_current_pdf(PdfDoc::previous_page),
             Message::FirstPage => self.with_current_pdf(PdfDoc::first_page),
             Message::LastPage => self.with_current_pdf(PdfDoc::last_page),
+            Message::ScrollUp => self.with_current_pdf(|pdf| pdf.scroll_by(-SCROLL_STEP)),
+            Message::ScrollDown => self.with_current_pdf(|pdf| pdf.scroll_by(SCROLL_STEP)),
             Message::ZoomIn => self.with_current_pdf(PdfDoc::zoom_in),
             Message::ZoomOut => self.with_current_pdf(PdfDoc::zoom_out),
             Message::ZoomFitWidth => self.with_current_pdf(PdfDoc::fit_width),
@@ -1052,6 +1091,7 @@ impl App {
             PendingAction::Open => {
                 Task::perform(self.platform.pick_file_to_open(), Message::OpenPathPicked)
             }
+            PendingAction::OpenFile(path) => self.open_path(path),
             PendingAction::Quit => self.quit(),
             PendingAction::Restore => match self.hot_exit.parked.clone() {
                 Some(doc) => Task::perform(async move { Restorable::check(doc) }, |stored| {
@@ -1469,6 +1509,23 @@ mod tests {
     }
 
     #[test]
+    fn arrow_keys_scroll_the_pdf() {
+        let (mut app, _) = pdf_app();
+        let _ = send(
+            &mut app,
+            Message::PdfViewportResized(Size::new(800.0, 600.0)),
+        );
+        let run = drive(app.update(Message::ScrollDown), None);
+        assert_eq!(run.widget_operations, 1, "scrolls the view");
+        assert!((app.pdf().unwrap().scroll_y() - SCROLL_STEP).abs() < f32::EPSILON);
+        let _ = send(&mut app, Message::ScrollUp);
+        assert!(app.pdf().unwrap().scroll_y().abs() < f32::EPSILON);
+        // At the top already: nothing to scroll.
+        let run = drive(app.update(Message::ScrollUp), None);
+        assert_eq!(run.widget_operations, 0);
+    }
+
+    #[test]
     fn scale_factor_sharpens_pdf_pages() {
         // Queried from the window when a PDF opens.
         let (mut app, _, _) = app_with_engine(&Options::default(), Arc::new(FakeEngine::default()));
@@ -1519,6 +1576,8 @@ mod tests {
             Message::PreviousPage,
             Message::FirstPage,
             Message::LastPage,
+            Message::ScrollUp,
+            Message::ScrollDown,
             Message::ZoomIn,
             Message::ZoomOut,
             Message::ZoomFitWidth,
@@ -1752,7 +1811,7 @@ mod tests {
 
             let exited = send(&mut app, message);
             assert!(!exited);
-            assert_eq!(app.pending(), Some(action));
+            assert_eq!(app.pending(), Some(&action));
             assert!(
                 platform.requests().is_empty(),
                 "no dialog before confirming"
@@ -1763,6 +1822,108 @@ mod tests {
             assert!(app.pending().is_none());
             assert_eq!(app.markdown().unwrap().text(), "!text");
         }
+    }
+
+    #[test]
+    fn dropped_files_open_like_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let notes = write_file(dir.path(), "notes.md", "# Notes");
+        let (mut app, platform) = app_with(&Options::default());
+
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped(notes.clone()));
+        let doc = app.markdown().expect("dropped Markdown opens");
+        assert_eq!(doc.path(), Some(notes.as_path()));
+        assert_eq!(doc.text(), "# Notes");
+        assert!(platform.requests().is_empty(), "no dialog");
+
+        // A clean document is replaced without asking, by any kind of file.
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped("/docs/paper.pdf".into()));
+        assert_eq!(app.pdf().unwrap().path(), Path::new("/docs/paper.pdf"));
+        assert!(app.pending().is_none());
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped("/docs/photo.png".into()));
+        assert!(matches!(app.screen(), Screen::Other(_)));
+
+        // A file that cannot be read keeps the current screen, like Open.
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped(dir.path().join("gone.md")));
+        assert!(matches!(app.screen(), Screen::Other(_)));
+        assert!(app.error().unwrap().contains("file not found"));
+    }
+
+    #[test]
+    fn only_the_first_file_of_a_drop_opens() {
+        let dir = tempfile::tempdir().unwrap();
+        let a = write_file(dir.path(), "a.md", "a");
+        let b = write_file(dir.path(), "b.md", "b");
+        let (mut app, _) = app_with(&Options::default());
+
+        // Two files dragged in and dropped together.
+        for _ in 0..2 {
+            let _ = send(&mut app, Message::FilesDragged);
+        }
+        let _ = send(&mut app, Message::FileDropped(a.clone()));
+        let run = drive(app.update(Message::FileDropped(b.clone())), None);
+        assert_eq!(run, TaskRun::default(), "the second file is ignored");
+        assert_eq!(app.markdown().unwrap().path(), Some(a.as_path()));
+
+        // The next drag starts a new drop.
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped(b.clone()));
+        assert_eq!(app.markdown().unwrap().path(), Some(b.as_path()));
+
+        // A drag that left the window without dropping also resets.
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped(a.clone()));
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped(b.clone()));
+        assert_eq!(app.markdown().unwrap().path(), Some(b.as_path()));
+    }
+
+    #[test]
+    fn dropping_on_unsaved_changes_asks_first() {
+        let (mut app, platform, dir, path) = opened("text");
+        let next = write_file(dir.path(), "next.md", "next");
+        let other = write_file(dir.path(), "other.md", "other");
+        type_text(&mut app, "!");
+
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped(next.clone()));
+        let _ = send(&mut app, Message::FileDropped(other));
+        assert_eq!(
+            app.pending(),
+            Some(&PendingAction::OpenFile(next.clone())),
+            "held for the prompt; the drop's second file is ignored"
+        );
+        assert_eq!(app.markdown().unwrap().text(), "!text");
+        assert!(platform.requests().is_empty(), "no dialog");
+        assert_eq!(
+            view::prompt_text(&app, app.pending().unwrap()),
+            "Save changes to doc.md before opening another file?"
+        );
+
+        // Cancel keeps everything.
+        let _ = send(&mut app, Message::CancelPending);
+        assert_eq!(app.markdown().unwrap().text(), "!text");
+
+        // Discard opens the dropped file without saving.
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped(next.clone()));
+        let _ = send(&mut app, Message::DiscardAndContinue);
+        assert_eq!(app.markdown().unwrap().text(), "next");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "text", "nothing saved");
+
+        // Save writes first, then opens the dropped file.
+        let (mut app, _, _dir, path) = opened("text");
+        type_text(&mut app, "!");
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped(next.clone()));
+        let _ = send(&mut app, Message::SaveAndContinue);
+        assert_eq!(fs::read_to_string(&path).unwrap(), "!text");
+        assert_eq!(app.markdown().unwrap().path(), Some(next.as_path()));
+        assert!(app.pending().is_none());
     }
 
     #[test]
@@ -2168,10 +2329,45 @@ mod tests {
 
             // New still asks: this is a single-document app.
             let _ = send(&mut app, Message::New);
-            assert_eq!(app.pending(), Some(PendingAction::New));
+            assert_eq!(app.pending(), Some(&PendingAction::New));
             let _ = send(&mut app, Message::DiscardAndContinue);
             assert_eq!(app.markdown().unwrap().text(), "");
             assert!(!session_file(state.path()).exists());
+        }
+
+        #[test]
+        fn dropping_a_file_follows_the_hot_exit_rules() {
+            let (state, docs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let dropped = write_file(docs.path(), "dropped.md", "dropped");
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "draft");
+            pause(&mut app);
+            assert!(session_file(state.path()).exists());
+
+            // Dropping still asks (single-document app), and the kept draft
+            // stays until the user decides.
+            let _ = send(&mut app, Message::FilesDragged);
+            let _ = send(&mut app, Message::FileDropped(dropped.clone()));
+            assert_eq!(
+                app.pending(),
+                Some(&PendingAction::OpenFile(dropped.clone()))
+            );
+            assert_eq!(stored_text(state.path()), "draft");
+
+            // Discarding removes the kept draft; the clean file keeps nothing.
+            let _ = send(&mut app, Message::DiscardAndContinue);
+            assert_eq!(app.markdown().unwrap().path(), Some(dropped.as_path()));
+            assert!(!session_file(state.path()).exists());
+
+            // Edits to the dropped file are kept on close and restored with it.
+            type_text(&mut app, "> ");
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            let app = start(state.path());
+            let doc = app.markdown().unwrap();
+            assert_eq!(doc.path(), Some(dropped.as_path()));
+            assert_eq!(doc.text(), "> dropped");
         }
 
         #[test]
@@ -2400,12 +2596,12 @@ mod tests {
             assert_eq!(fs::read(session_file(state.path())).unwrap(), before);
             // ...so closing asks instead of keeping it.
             assert!(!send(&mut app, Message::CloseRequested));
-            assert_eq!(app.pending(), Some(PendingAction::Quit));
+            assert_eq!(app.pending(), Some(&PendingAction::Quit));
             let _ = send(&mut app, Message::CancelPending);
 
             // Restoring asks about the open document first.
             let _ = send(&mut app, Message::RestoreParked);
-            assert_eq!(app.pending(), Some(PendingAction::Restore));
+            assert_eq!(app.pending(), Some(&PendingAction::Restore));
             let _ = send(&mut app, Message::SaveAndContinue);
             assert_eq!(fs::read_to_string(&other).unwrap(), "edit other");
             assert_eq!(app.markdown().unwrap().text(), "parked text");
@@ -2504,7 +2700,7 @@ mod tests {
             type_text(&mut second, "second window");
             pause(&mut second);
             assert!(!send(&mut second, Message::CloseRequested), "asks instead");
-            assert_eq!(second.pending(), Some(PendingAction::Quit));
+            assert_eq!(second.pending(), Some(&PendingAction::Quit));
             assert_eq!(fs::read(session_file(state.path())).unwrap(), before);
 
             let _ = send(&mut second, Message::DismissNotice);
@@ -2568,7 +2764,7 @@ mod tests {
 
             // The final write fails too: ask instead of losing the text.
             assert!(!send(&mut app, Message::CloseRequested));
-            assert_eq!(app.pending(), Some(PendingAction::Quit));
+            assert_eq!(app.pending(), Some(&PendingAction::Quit));
             assert!(!app.keeps_unsaved_work());
 
             // Once writing works again, closing keeps the document again.

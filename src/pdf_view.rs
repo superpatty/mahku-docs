@@ -205,11 +205,13 @@ mod tests {
     use crate::app::App;
     use crate::cli::Options;
     use crate::pdf_engine::PageSize;
-    use crate::test_support::{FakeEngine, app_with_engine, fixture, real_engine, send};
+    use crate::test_support::{
+        FakeEngine, app_with_engine, fixture, real_engine, send, snapshot_dir,
+    };
     use iced::mouse::{self, ScrollDelta};
     use iced::{Event, Point, Size};
     use iced_test::{selector, simulator};
-    use std::path::{Path, PathBuf};
+    use std::path::Path;
     use std::sync::Arc;
 
     fn pdf_app(engine: FakeEngine) -> App {
@@ -396,16 +398,6 @@ mod tests {
         assert!(ui.find("Page 200 of 200").is_ok());
     }
 
-    /// Where to write the snapshot: `MAHKU_SNAPSHOT_DIR`, or a temp dir.
-    fn snapshot_dir() -> (PathBuf, Option<tempfile::TempDir>) {
-        if let Some(dir) = std::env::var_os("MAHKU_SNAPSHOT_DIR") {
-            (PathBuf::from(dir), None)
-        } else {
-            let temp = tempfile::tempdir().unwrap();
-            (temp.path().to_owned(), Some(temp))
-        }
-    }
-
     #[test]
     fn snapshot_of_a_real_pdf() {
         let (mut app, _, _) = app_with_engine(
@@ -430,7 +422,6 @@ mod tests {
         assert!(pdf.image(0).is_some());
 
         let (dir, _temp) = snapshot_dir();
-        std::fs::create_dir_all(&dir).unwrap();
         // iced_test names the file after the renderer: pdf-tiny-skia.png.
         let _ = std::fs::remove_file(dir.join("pdf-tiny-skia.png"));
         let mut ui = simulator(app.view());

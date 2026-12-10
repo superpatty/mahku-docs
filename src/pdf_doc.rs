@@ -452,6 +452,21 @@ impl PdfDoc {
         Some(offset)
     }
 
+    /// Scrolls by `delta` logical pixels (negative is up), within the
+    /// content. Returns where to scroll, or `None` if the view cannot move.
+    pub fn scroll_by(&mut self, delta: f32) -> Option<f32> {
+        if self.status != PdfStatus::Ready {
+            return None;
+        }
+        let offset = (self.scroll_y + delta).clamp(0.0, self.max_scroll());
+        if (offset - self.scroll_y).abs() < f32::EPSILON {
+            return None;
+        }
+        self.expected = None;
+        self.scrolled(offset);
+        Some(offset)
+    }
+
     /// Goes to the next page.
     pub fn next_page(&mut self) -> Option<f32> {
         self.go_to(self.current + 1)
@@ -807,6 +822,33 @@ mod tests {
         assert_eq!(doc.current_page(), 4, "stays on the last page");
         let _ = doc.first_page();
         assert_eq!(doc.current_page(), 0);
+    }
+
+    #[test]
+    fn scrolling_by_a_step_stays_within_the_content() {
+        let mut loading = PdfDoc::loading("a.pdf".into());
+        assert_eq!(loading.scroll_by(10.0), None, "nothing to scroll yet");
+
+        let mut doc = ready(3, Size::new(800.0, 600.0));
+        assert_eq!(doc.scroll_by(-10.0), None, "already at the top");
+        assert_eq!(doc.scroll_by(48.0), Some(48.0));
+        assert!(close(doc.scroll_y(), 48.0));
+        assert_eq!(doc.current_page(), 0);
+
+        // Down into the second page moves the page indicator.
+        let into_second = doc.page_top(1) + 10.0 - doc.scroll_y();
+        let offset = doc.scroll_by(into_second).unwrap();
+        assert!(close(offset, doc.page_top(1) + 10.0));
+        assert_eq!(doc.current_page(), 1);
+        doc.scrolled(offset);
+        assert_eq!(doc.current_page(), 1, "the view's echo keeps the page");
+
+        // Clamped at the bottom, where the last page is current.
+        let max = doc.content_height() - 600.0;
+        assert!(close(doc.scroll_by(1.0e6).unwrap(), max));
+        assert_eq!(doc.current_page(), 2);
+        assert_eq!(doc.scroll_by(48.0), None, "already at the bottom");
+        assert!(close(doc.scroll_by(-48.0).unwrap(), max - 48.0));
     }
 
     #[test]

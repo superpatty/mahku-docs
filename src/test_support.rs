@@ -276,6 +276,19 @@ pub fn fixture(name: &str) -> PathBuf {
         .join(name)
 }
 
+/// Where to write a headless snapshot: `MAHKU_SNAPSHOT_DIR`, or a temp dir
+/// that lives as long as the returned guard.
+pub fn snapshot_dir() -> (PathBuf, Option<tempfile::TempDir>) {
+    if let Some(dir) = std::env::var_os("MAHKU_SNAPSHOT_DIR") {
+        let dir = PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        (dir, None)
+    } else {
+        let temp = tempfile::tempdir().unwrap();
+        (temp.path().to_owned(), Some(temp))
+    }
+}
+
 /// The real PDFium engine, for tests that render real PDFs.
 ///
 /// Panics with instructions when PDFium is not installed, instead of letting
