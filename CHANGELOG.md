@@ -29,7 +29,18 @@ First version. Nothing has been published yet.
 - Hot exit: closing the window keeps unsaved work, without asking, and the next start
   restores it. Handles files changed on disk, a second running instance, and damaged
   state.
-- Fullscreen and windowed modes (F11, Esc, `--fullscreen`).
+- Folder sidebar: open a folder (Ctrl+Shift+O, the Open Folder buttons, or
+  `mahku <folder>`) and browse its subfolders and Markdown and PDF files in a tree left
+  of the document. Opening a document from it asks about unsaved changes first. The
+  sidebar collapses (Ctrl+B, the Sidebar button) and resizes by dragging its edge. Files
+  created, renamed or deleted outside the app appear within about a second (watched with
+  `notify`; F5 or Refresh reads it again). Folders are read lazily in the background;
+  symlink loops and unreadable folders are handled. The folder, its expanded subfolders
+  and the sidebar's collapsed state and width are remembered in `folder.json` next to the
+  hot-exit session.
+- Fullscreen and windowed modes (F11, Esc, `--fullscreen`). In narrow windows the
+  toolbar wraps, and the unsaved-changes prompt and error bar wrap their text instead of
+  pushing their buttons out of the window.
 - Drag and drop: dropping a file on the window opens it like Open, including the
   unsaved-changes prompt. Only the first file of a multi-file drop opens. Works on
   X11, macOS and Windows; winit 0.30 does not deliver drops on native Wayland.

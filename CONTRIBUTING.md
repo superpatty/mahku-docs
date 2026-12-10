@@ -32,7 +32,12 @@ else lives in the library so it can be tested without a display.
 | `src/lib.rs` | `application()`: wires state, update, view and subscription into an iced app; window settings |
 | `src/cli.rs` | Command-line parsing, `--help` and `--version` text |
 | `src/app.rs` | `App` state, `Message`, `update`, `view`, `subscription` |
-| `src/view.rs` | Rendering: toolbar, prompts, empty screen, editor/preview split, placeholders |
+| `src/app/sidebar_tests.rs` | Tests of the folder sidebar's part of `App` (opening, browsing, watching, remembering) |
+| `src/view.rs` | Rendering: toolbar, prompts, empty screen, editor/preview split, placeholders, where the sidebar goes |
+| `src/sidebar.rs` | Rendering of the folder sidebar: header, tree rows, notes, the resize handle and its drag events |
+| `src/folder.rs` | The open folder's tree: lazy directory reads (`read_dir`), sorting, hidden names, symlink loops, expanded folders, stale-read checks |
+| `src/watcher.rs` | Watching the folder: `WatchBackend` trait (real impl: `notify`), the debounce, the stream behind the watch subscription |
+| `src/workspace.rs` | `folder.json`: the remembered folder, expanded subfolders, sidebar collapsed state and width |
 | `src/document.rs` | Document paths and their kind (Markdown, PDF, unsupported) |
 | `src/markdown_doc.rs` | An open Markdown document: editor buffer, saved baseline, dirty state, preview |
 | `src/preview.rs` | Markdown preview parsing and settings; where clicked links go |
@@ -42,7 +47,7 @@ else lives in the library so it can be tested without a display.
 | `src/pdf_view.rs` | Rendering of the PDF screen: toolbar controls, page sheets, loading and error views |
 | `src/file_io.rs` | Byte-exact text file reading and writing, as functions and iced tasks |
 | `src/session.rs` | Hot exit: the state directory, the lock, `session.json` (atomic writes, corrupt data moved aside), checks against the file on disk, the write debounce (`Writer`) and its timer |
-| `src/platform.rs` | `Platform` trait: file dialogs and opening links (real impl: `rfd`, `open`) |
+| `src/platform.rs` | `Platform` trait: file and folder dialogs and opening links (real impl: `rfd`, `open`) |
 | `src/shortcuts.rs` | Keyboard shortcuts, dropped files and close requests mapped to messages |
 | `src/icon.rs` | The app icon as shapes: written as SVG, rasterized for the window icon and the PNG |
 | `src/window_mode.rs` | Tasks that switch between windowed and fullscreen |
@@ -52,6 +57,14 @@ effects directly: return an iced `Task` and let the runtime run it. That keeps u
 logic testable, and the tests in `src/test_support.rs` show how to drive a task against a
 fake window. Dialogs and links go through the `Platform` trait; tests use the
 `FakePlatform` in `src/test_support.rs`, and file I/O is tested against temp files.
+
+The folder sidebar reads directories with `folder::read_dir` in tasks; `Folder` decides
+what to read (`start_reads`) and drops results for another folder or an older read
+(`finish_read`). Watching goes through the `WatchBackend` trait; the app runs it in a
+subscription keyed by `WatchSpec`, and tests use the `FakeWatcher` in
+`src/test_support.rs` (`app_with` and `app_with_state` install it). The real `notify`
+backend is tested against temporary directories only. The remembered sidebar is written
+by `src/workspace.rs` through the same `Store` (and lock) as hot exit, in its own file.
 
 Hot exit goes through `src/session.rs`, whose functions take the state directory as a
 parameter and do blocking I/O; `App` runs them as tasks (startup, writes) and keeps the
@@ -93,7 +106,10 @@ process, because PDFium can only be loaded once per process.
 - `MAHKU_SNAPSHOT_DIR=dir cargo test snapshot_of` writes headless snapshots of the
   Markdown split view, the PDF screen and the empty screen to
   `dir/markdown-tiny-skia.png`, `dir/pdf-tiny-skia.png` and `dir/empty-tiny-skia.png`,
-  for a visual check. The first two are the README screenshots in `docs/screenshots/`.
+  and of the folder sidebar to `dir/sidebar-markdown-tiny-skia.png`,
+  `dir/sidebar-collapsed-tiny-skia.png` and `dir/sidebar-narrow-tiny-skia.png` (480
+  pixels wide), for a visual check. `sidebar-markdown`, `markdown` and `pdf` are the
+  README screenshots in `docs/screenshots/` (`sidebar.png`, `markdown.png`, `pdf.png`).
 
 ## Packaging files
 

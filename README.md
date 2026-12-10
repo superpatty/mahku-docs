@@ -5,16 +5,19 @@ A native desktop app for Markdown and PDF documents, written in Rust with
 
 - **Markdown** opens in a split view: editor on the left, live preview on the right.
 - **PDF** opens read-only in a page viewer rendered with [PDFium](https://pdfium.googlesource.com/pdfium/).
+- **A folder** opens in a sidebar that lists its Markdown and PDF files and subfolders,
+  and follows changes made outside the app.
 - Unsaved work survives closing the window ([hot exit](#hot-exit)).
 
 Runs on Linux, macOS and Windows. Developed and tested first on Ubuntu 26.04
 (Wayland/GNOME). The app makes no network requests of its own and collects nothing.
 
-![Markdown split view: editor on the left, rendered preview on the right](docs/screenshots/markdown.png)
+![A folder in the sidebar, with a Markdown document open in the split view: editor in the middle, rendered preview on the right](docs/screenshots/sidebar.png)
 
 ## Contents
 
 - [Features](#features)
+- [Folder sidebar](#folder-sidebar)
 - [Install](#install)
 - [Run](#run)
 - [Keyboard shortcuts](#keyboard-shortcuts)
@@ -69,8 +72,47 @@ Everywhere:
   changes asks first (save, discard or cancel). A closed document is not restored at the
   next start.
 - Hot exit: closing the window never loses unsaved work and does not ask.
-- Windowed or fullscreen (F11).
+- A folder sidebar (Ctrl+Shift+O): see [Folder sidebar](#folder-sidebar).
+- Windowed or fullscreen (F11). In a narrow window the toolbar wraps onto more lines
+  instead of hiding buttons.
 - File errors (missing file, permission denied, invalid UTF-8) show in an error bar.
+
+## Folder sidebar
+
+Open a folder with Ctrl+Shift+O, the Open Folder button (toolbar or empty screen), or
+from the command line (`mahku path/to/folder`). It shows in a sidebar left of the
+document, on every screen.
+
+- **What is listed.** Subfolders, then Markdown and PDF files (the extensions under
+  [Features](#features)), each sorted case-insensitively with numbers in natural order
+  (`2` before `10`). Files and folders whose names start with a dot are hidden. `MD` and
+  `PDF` tags tell documents apart. An empty folder, or one with nothing to list, says so.
+- **Browsing.** Click a folder to expand or collapse it; click a document to open it.
+  The open document is highlighted. Opening from the sidebar works like Open: a document
+  with unsaved changes asks first (save, discard or cancel). The app still shows one
+  document at a time. Long names are cut off at the sidebar's edge; the tree scrolls.
+- **Collapse and resize.** Ctrl+B or the Sidebar button in the toolbar hides the sidebar
+  completely and brings it back, with the tree as it was. Drag the sidebar's right edge
+  to resize it (160 to 640 pixels, and never so wide that the document gets less than
+  240).
+- **Changes on disk.** Files and folders created, renamed or deleted outside the app
+  show up within about a second; a burst of changes (a `git checkout`) causes one
+  refresh. If the open document is deleted or renamed, its text stays open and can be
+  saved again. F5 or Refresh reads the folder again at any time. If the folder cannot be
+  watched (for example, the system's inotify watch limit is reached), the sidebar says
+  so, and Refresh retries.
+- **Large folders.** Folders are read in the background, one level at a time: the
+  folder itself when it opens, a subfolder when it is expanded. Nothing below a
+  collapsed folder is read or watched. A folder that cannot be read shows the error in
+  its place.
+- **Symlinks.** Symlinked files and folders are listed like the real thing (broken links
+  are not). A symlinked folder that points back to a folder above it would repeat the
+  tree forever, so it is listed with "(link to a parent folder)" and does not expand.
+- **Remembered.** The open folder, its expanded subfolders, and the sidebar's collapsed
+  state and width come back at the next start, also when a document is given on the
+  command line. A folder on the command line replaces the remembered one. If the remembered folder no longer exists, the app starts without it
+  and a note says so. Close Folder forgets it. This is stored next to the
+  [hot-exit](#hot-exit) data, in `folder.json`.
 
 ## Install
 
@@ -146,14 +188,16 @@ Debug builds (`cargo run`) find `vendor/pdfium/` on their own.
 ```sh
 mahku                     # empty window, or the document kept by hot exit
 mahku notes.md            # open a Markdown file
+mahku notes/              # show a folder in the sidebar
 mahku --fullscreen paper.pdf
 ```
 
 ```text
-Usage: mahku [OPTIONS] [FILE]
+Usage: mahku [OPTIONS] [PATH]
 
 Arguments:
-  [FILE]  Markdown (.md) or PDF (.pdf) document to open
+  [PATH]  Markdown (.md) or PDF (.pdf) document to open, or a folder to show
+          in the sidebar
 
 Options:
   -f, --fullscreen  Start in fullscreen mode
@@ -171,6 +215,9 @@ On macOS, use Cmd instead of Ctrl.
 |-----|--------|
 | Ctrl+N | New Markdown document |
 | Ctrl+O | Open a file |
+| Ctrl+Shift+O | Open a folder in the sidebar |
+| Ctrl+B | Collapse or restore the sidebar |
+| F5 | Read the folder in the sidebar again |
 | Ctrl+S | Save |
 | Ctrl+Shift+S | Save As |
 | Ctrl+W | Close the document (the window stays open) |
@@ -184,7 +231,7 @@ On macOS, use Cmd instead of Ctrl.
 | F11 | Toggle fullscreen |
 | Esc | Leave fullscreen, or cancel the unsaved-changes prompt |
 
-The Ctrl shortcuts and F11 work while the editor has focus. Page Down/Up, Home/End,
+The Ctrl shortcuts, F5 and F11 work while the editor has focus. Page Down/Up, Home/End,
 Down/Up and Esc go to the editor first when it has focus (they move the cursor; Esc
 releases focus) and act on the window otherwise. Holding a key down does not repeat a
 shortcut.
@@ -249,12 +296,14 @@ view mode and cursor where you left them.
   one alone: its bar stays on the empty screen.
 - **Two windows.** The first running instance owns the kept document. A second instance
   says so in a note and does not touch it; closing that window asks to save as before.
+  The second window also neither restores nor remembers the folder sidebar.
 - **Damaged data.** Data that cannot be read is moved aside (renamed with a
   `.corrupt-<time>` suffix, not deleted) and a note says where. If writing fails, an
   error says so and editing goes on; if the final write on close fails, the app asks to
   save instead of exiting.
 
-Where it lives (one file, `session.json`, plus a `lock` file):
+Where it lives (`session.json`, plus a `lock` file; the [folder
+sidebar](#folder-sidebar) is remembered in `folder.json` next to them):
 
 | Platform | Directory |
 |----------|-----------|
@@ -266,6 +315,10 @@ Set `MAHKU_STATE_DIR` to use another directory, for example a temporary one for 
 run. On Linux and macOS the directory is created with mode 0700 and the files with 0600.
 Writes go to a temporary file that is renamed into place, so a crash never leaves a
 half-written copy.
+
+Closing or discarding the document removes `session.json` but leaves `folder.json`, so
+the folder stays open across restarts. A `session.json` written by an earlier version
+still restores.
 
 To clear it, quit Mahku Docs and delete the directory (or just `session.json`):
 
@@ -293,6 +346,12 @@ leaves the machine.
   not supported, in-page `#anchor` links do nothing, and indented code blocks inside
   lists or quotes do not render as code (top-level ones do).
 - **One document per window**, no tabs. Text files must be UTF-8.
+- **Folder sidebar.** One folder at a time. It lists only Markdown and PDF files, with no
+  option to show other files or hidden ones, and has no file operations (new, rename,
+  delete, move). Only the folders on screen are watched: changes inside a collapsed
+  folder show when it is expanded. Network file systems (NFS, SMB) and some virtual ones
+  may not report changes; use F5 there. A symlinked folder that leads back into the tree
+  through a longer chain of links expands one level per click, like any other folder.
 - **Windows: a console window** opens next to the app window. Hiding it
   (`windows_subsystem = "windows"`) would also make `mahku --help` and `--version` print
   nothing in a terminal, and reattaching to the terminal's console needs `unsafe` Win32
@@ -302,7 +361,12 @@ leaves the machine.
 
 ## Screenshots
 
-Markdown, split view (the same as the image at the top):
+A folder in the sidebar with a subfolder expanded and a Markdown document open (the same
+as the image at the top):
+
+![Folder sidebar with a Markdown document](docs/screenshots/sidebar.png)
+
+Markdown, split view, without a folder:
 
 ![Markdown split view](docs/screenshots/markdown.png)
 
@@ -315,6 +379,7 @@ they use the system's fonts and have no window decorations. Regenerate them with
 
 ```sh
 MAHKU_SNAPSHOT_DIR=/tmp/shots cargo test snapshot_of
+cp /tmp/shots/sidebar-markdown-tiny-skia.png docs/screenshots/sidebar.png
 cp /tmp/shots/markdown-tiny-skia.png docs/screenshots/markdown.png
 cp /tmp/shots/pdf-tiny-skia.png docs/screenshots/pdf.png
 ```
@@ -330,7 +395,8 @@ scripts/coverage.sh          # fails under 95% line coverage
 ```
 
 Tests run headless; no display server is needed, and they never touch your real state
-directory (hot-exit tests use temporary directories). See
+directory (hot-exit tests use temporary directories). One test watches a temporary folder
+with the real file system watcher. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the code layout and the coverage rules, and
 [CHANGELOG.md](CHANGELOG.md) for what changed.
 
