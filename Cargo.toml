@@ -17,13 +17,17 @@ name = "mahku"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14", features = ["markdown", "highlighter"] }
+iced = { version = "0.14", features = ["markdown", "highlighter", "image-without-codecs"] }
 open = "5"
+# PDFium is loaded at runtime; keep `pdfium_8179` in step with PDFIUM_TAG in
+# scripts/fetch-pdfium.sh.
+pdfium-render = { version = "0.9.7", default-features = false, features = ["pdfium_8179", "thread_safe"] }
 pulldown-cmark = { version = "0.12", default-features = false }
 rfd = "0.18"
 
 [dev-dependencies]
 iced_test = "0.14"
+png = "0.18"
 tempfile = "3"
 
 [lints.rust]

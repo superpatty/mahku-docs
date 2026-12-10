@@ -1,6 +1,7 @@
-//! Helpers for unit tests: run iced tasks without a window or event loop, and
-//! a fake desktop for dialogs and links.
+//! Helpers for unit tests: run iced tasks without a window or event loop, a
+//! fake desktop for dialogs and links, and a fake PDF engine.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -12,12 +13,16 @@ use iced_test::runtime::{Action, task};
 
 use crate::app::{App, Message};
 use crate::cli::Options;
+use crate::document::DocId;
+use crate::pdf_engine::{PageSize, PdfEngine, PdfError, RenderRequest, RenderTicket, RgbaPage};
+use crate::pdfium_engine::{LIBRARY_ENV, PdfiumEngine};
 use crate::platform::{BoxFuture, Platform};
 
 /// A pretend window that answers the runtime's window queries.
 pub struct FakeWindow {
     pub id: window::Id,
     pub mode: Mode,
+    pub scale_factor: f32,
 }
 
 impl FakeWindow {
@@ -25,6 +30,7 @@ impl FakeWindow {
         Self {
             id: window::Id::unique(),
             mode,
+            scale_factor: 1.0,
         }
     }
 }
@@ -69,6 +75,11 @@ pub fn drive(task: Task<Message>, window: Option<&FakeWindow>) -> TaskRun {
                 }
                 Action::Window(window::Action::SetMode(id, mode)) => {
                     run.set_modes.push((id, mode));
+                }
+                Action::Window(window::Action::GetScaleFactor(id, reply)) => {
+                    let window = window.expect("scale factor queried without a window");
+                    assert_eq!(id, window.id);
+                    reply.send(window.scale_factor).unwrap();
                 }
                 other => panic!("unexpected action: {other:?}"),
             }
@@ -150,12 +161,152 @@ impl Platform for FakePlatform {
     }
 }
 
+/// A call the application made to the PDF engine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EngineCall {
+    Open(DocId, PathBuf),
+    Render(RenderRequest),
+    Close(DocId),
+}
+
+/// A fake PDF engine: every file it is asked to open has the preset pages
+/// (or fails with the preset error), and renders are solid grey images of
+/// the requested size.
+#[derive(Debug)]
+pub struct FakeEngine {
+    calls: Mutex<Vec<EngineCall>>,
+    pages: Mutex<Result<Vec<PageSize>, PdfError>>,
+    open_errors: Mutex<HashMap<PathBuf, PdfError>>,
+    render_error: Mutex<Option<PdfError>>,
+}
+
+impl Default for FakeEngine {
+    fn default() -> Self {
+        Self {
+            calls: Mutex::default(),
+            pages: Mutex::new(Ok(vec![PageSize::new(612.0, 792.0); 3])),
+            open_errors: Mutex::default(),
+            render_error: Mutex::default(),
+        }
+    }
+}
+
+impl FakeEngine {
+    pub fn calls(&self) -> Vec<EngineCall> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    pub fn renders(&self) -> Vec<RenderRequest> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                EngineCall::Render(request) => Some(request),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn closed(&self) -> Vec<DocId> {
+        self.calls()
+            .into_iter()
+            .filter_map(|call| match call {
+                EngineCall::Close(doc) => Some(doc),
+                _ => None,
+            })
+            .collect()
+    }
+
+    pub fn set_pages(&self, pages: Result<Vec<PageSize>, PdfError>) {
+        *self.pages.lock().unwrap() = pages;
+    }
+
+    pub fn fail_open(&self, path: &Path, error: PdfError) {
+        self.open_errors
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), error);
+    }
+
+    pub fn fail_renders(&self, error: Option<PdfError>) {
+        *self.render_error.lock().unwrap() = error;
+    }
+
+    fn record(&self, call: EngineCall) {
+        self.calls.lock().unwrap().push(call);
+    }
+}
+
+impl PdfEngine for FakeEngine {
+    fn open(&self, doc: DocId, path: PathBuf) -> BoxFuture<Result<Vec<PageSize>, PdfError>> {
+        self.record(EngineCall::Open(doc, path.clone()));
+        let result = match self.open_errors.lock().unwrap().get(&path) {
+            Some(error) => Err(error.clone()),
+            None => self.pages.lock().unwrap().clone(),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn render(
+        &self,
+        request: RenderRequest,
+        ticket: RenderTicket,
+    ) -> BoxFuture<Result<RgbaPage, PdfError>> {
+        self.record(EngineCall::Render(request));
+        let result = match self.render_error.lock().unwrap().clone() {
+            Some(error) => Err(error),
+            None if !ticket.is_current() => Err(PdfError::Cancelled),
+            None => Ok(RgbaPage {
+                width: request.width,
+                height: request.height,
+                pixels: vec![128; request.width as usize * request.height as usize * 4],
+            }),
+        };
+        Box::pin(async move { result })
+    }
+
+    fn close(&self, doc: DocId) {
+        self.record(EngineCall::Close(doc));
+    }
+}
+
+/// A PDF from `tests/fixtures`.
+pub fn fixture(name: &str) -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures")
+        .join(name)
+}
+
+/// The real PDFium engine, for tests that render real PDFs.
+///
+/// Panics with instructions when PDFium is not installed, instead of letting
+/// the test skip: a skipped test would hide the drop in coverage.
+pub fn real_engine() -> Arc<PdfiumEngine> {
+    let engine = PdfiumEngine::default();
+    let probe = engine.open(DocId::next(), fixture("three-pages.pdf"));
+    if let Err(PdfError::LibraryUnavailable(details)) = block_on(probe) {
+        panic!(
+            "PDFium is required for this test. Run scripts/fetch-pdfium.sh (or set \
+             {LIBRARY_ENV} to the library) and try again. Details: {details}"
+        );
+    }
+    Arc::new(engine)
+}
+
 /// An app on a fake desktop, with its startup task already run.
 pub fn app_with(options: &Options) -> (App, Arc<FakePlatform>) {
-    let platform = Arc::new(FakePlatform::default());
-    let (mut app, task) = App::with_platform(options, platform.clone());
-    settle(&mut app, task);
+    let (app, platform, _) = app_with_engine(options, Arc::new(FakeEngine::default()));
     (app, platform)
+}
+
+/// Like [`app_with`], with the given PDF engine.
+pub fn app_with_engine<E: PdfEngine + 'static>(
+    options: &Options,
+    engine: Arc<E>,
+) -> (App, Arc<FakePlatform>, Arc<E>) {
+    let platform = Arc::new(FakePlatform::default());
+    let (mut app, task) = App::with_services(options, platform.clone(), engine.clone());
+    settle(&mut app, task);
+    (app, platform, engine)
 }
 
 /// Feeds `message` to `app` and runs every resulting task (and the tasks of

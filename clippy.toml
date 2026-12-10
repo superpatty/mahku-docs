@@ -1,0 +1,2 @@
+# Words clippy::doc_markdown should not ask to put in backticks.
+doc-valid-idents = ["PDFium", "PageDown", "PageUp", ".."]

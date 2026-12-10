@@ -1,24 +1,27 @@
 //! Rendering of the application state.
 //!
-//! Every screen has a toolbar (file commands, and for Markdown the document
-//! status and view-mode buttons), then the unsaved-changes prompt and the
-//! error message when there is one, then the body:
+//! Every screen has a toolbar (file commands; for Markdown also Save, the
+//! document status and view-mode buttons; for PDF the page and zoom
+//! controls), then the unsaved-changes prompt and the error message when
+//! there is one, then the body:
 //!
 //! - no document: a welcome screen explaining how to open one;
 //! - Markdown: editor and live preview, side by side with a draggable divider
 //!   (a `pane_grid`), or either one alone;
-//! - PDF or unsupported files: a placeholder naming the document.
+//! - PDF: the page viewer ([`pdf_view`](crate::pdf_view)), or a loading or
+//!   error view;
+//! - unsupported files: a placeholder naming the document.
 
 use iced::widget::{
-    Column, button, column, container, markdown, pane_grid, row, scrollable, space, text,
+    Column, Row, button, column, container, markdown, pane_grid, row, scrollable, space, text,
     text_editor,
 };
 use iced::{Center, Element, Fill, Font};
 
 use crate::app::{App, Message, Pane, PendingAction, Screen, ViewMode};
-use crate::document::{Document, DocumentKind};
+use crate::document::Document;
 use crate::markdown_doc::MarkdownDoc;
-use crate::{preview, shortcuts};
+use crate::{pdf_view, preview, shortcuts};
 
 /// Text shown in the empty state to explain how to open a file.
 pub const OPEN_HINT: &str =
@@ -29,9 +32,6 @@ pub const OPEN_EXAMPLE: &str = "mahku path/to/notes.md";
 
 /// Keyboard help shown on the welcome and placeholder screens.
 pub const KEYS_HINT: &str = "F11 toggles fullscreen. Esc leaves fullscreen.";
-
-/// Shown under a supported document until its viewer exists.
-pub const NOT_YET_LOADED: &str = "Viewing this document is not implemented yet.";
 
 /// Shown under a file of an unsupported type.
 pub const UNSUPPORTED_HINT: &str = "Mahku Docs opens Markdown (.md) and PDF (.pdf) files.";
@@ -72,6 +72,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     let body = match app.screen() {
         Screen::Empty => centered(empty_state()),
         Screen::Markdown(doc) => markdown_body(app, doc),
+        Screen::Pdf(doc) => pdf_view::body(doc),
         Screen::Other(document) => centered(placeholder(document)),
     };
 
@@ -88,17 +89,30 @@ pub fn prompt_text(app: &App, action: PendingAction) -> String {
 }
 
 fn toolbar(app: &App) -> Element<'_, Message> {
-    let doc = app.markdown();
-    let can_save = doc.is_some();
-
-    let mut bar = row![
+    let bar = row![
         button("New").on_press(Message::New),
         button("Open").on_press(Message::Open),
-        button("Save").on_press_maybe(can_save.then_some(Message::Save)),
-        button("Save As").on_press_maybe(can_save.then_some(Message::SaveAs)),
     ]
     .spacing(6)
     .align_y(Center);
+
+    // PDFs are read-only: no Save buttons at all.
+    let bar = if let Screen::Pdf(doc) = app.screen() {
+        pdf_view::toolbar_controls(bar, doc)
+    } else {
+        markdown_controls(app, bar)
+    };
+
+    container(bar).padding([6, 8]).width(Fill).into()
+}
+
+fn markdown_controls<'a>(app: &'a App, bar: Row<'a, Message>) -> Row<'a, Message> {
+    let doc = app.markdown();
+    let can_save = doc.is_some();
+
+    let mut bar = bar
+        .push(button("Save").on_press_maybe(can_save.then_some(Message::Save)))
+        .push(button("Save As").on_press_maybe(can_save.then_some(Message::SaveAs)));
 
     if let Some(doc) = doc {
         bar = bar.push(space::horizontal());
@@ -120,8 +134,7 @@ fn toolbar(app: &App) -> Element<'_, Message> {
             );
         }
     }
-
-    container(bar).padding([6, 8]).width(Fill).into()
+    bar
 }
 
 fn prompt(app: &App, action: PendingAction) -> Element<'_, Message> {
@@ -164,7 +177,8 @@ fn error_banner(error: &str) -> Element<'_, Message> {
     .into()
 }
 
-fn centered(content: Column<'_, Message>) -> Element<'_, Message> {
+/// `content` in the middle of the window, followed by the keyboard hint.
+pub(crate) fn centered(content: Column<'_, Message>) -> Element<'_, Message> {
     container(content.push(text(KEYS_HINT).size(14).style(text::secondary)))
         .padding(24)
         .center(Fill)
@@ -219,16 +233,11 @@ fn empty_state<'a>() -> Column<'a, Message> {
 }
 
 fn placeholder(document: &Document) -> Column<'_, Message> {
-    let note = match document.kind() {
-        DocumentKind::Markdown | DocumentKind::Pdf => NOT_YET_LOADED,
-        DocumentKind::Unsupported => UNSUPPORTED_HINT,
-    };
-
     column![
         text(document.display_name()).size(28),
         text(document.kind().label()),
         text(document.path().display().to_string()).font(Font::MONOSPACE),
-        text(note).style(text::secondary),
+        text(UNSUPPORTED_HINT).style(text::secondary),
     ]
     .spacing(12)
     .align_x(Center)
@@ -288,7 +297,7 @@ mod tests {
         ] {
             assert!(ui.find(expected).is_ok(), "missing {expected:?}");
         }
-        for absent in [NOT_YET_LOADED, "Split", MODIFIED] {
+        for absent in [UNSUPPORTED_HINT, "Split", MODIFIED] {
             assert!(ui.find(absent).is_err(), "unexpected {absent:?}");
         }
     }
@@ -437,17 +446,6 @@ mod tests {
     }
 
     #[test]
-    fn pdf_placeholder() {
-        let app = app(Some("paper.pdf"));
-        let mut ui = simulator(app.view());
-
-        for expected in ["paper.pdf", "PDF", NOT_YET_LOADED, KEYS_HINT] {
-            assert!(ui.find(expected).is_ok(), "missing {expected:?}");
-        }
-        assert!(ui.find("Split").is_err());
-    }
-
-    #[test]
     fn unsupported_placeholder() {
         let app = app(Some("photo.png"));
         let mut ui = simulator(app.view());
@@ -455,7 +453,6 @@ mod tests {
         assert!(ui.find("photo.png").is_ok());
         assert!(ui.find("Unsupported file type").is_ok());
         assert!(ui.find(UNSUPPORTED_HINT).is_ok());
-        assert!(ui.find(NOT_YET_LOADED).is_err());
     }
 
     #[test]

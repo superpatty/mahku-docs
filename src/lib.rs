@@ -1,15 +1,19 @@
 //! Mahku Docs: a native desktop document viewer.
 //!
 //! Markdown documents open in a split view (editor and live preview); PDF
-//! documents open read-only (the PDF viewer is not implemented yet). The `mahku` binary is a thin launcher around
-//! [`cli::parse`] and [`application`]; everything else lives here so it can
-//! be tested without a display.
+//! documents open in a read-only viewer rendered with PDFium. The `mahku`
+//! binary is a thin launcher around [`cli::parse`] and [`application`];
+//! everything else lives here so it can be tested without a display.
 
 pub mod app;
 pub mod cli;
 pub mod document;
 pub mod file_io;
 pub mod markdown_doc;
+pub mod pdf_doc;
+pub mod pdf_engine;
+pub mod pdf_view;
+pub mod pdfium_engine;
 pub mod platform;
 pub mod preview;
 pub mod shortcuts;

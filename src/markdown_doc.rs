@@ -9,24 +9,11 @@
 //! always `\n`, even in a file that otherwise uses `\r\n`.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use iced::widget::{markdown, text_editor};
 
+pub use crate::document::DocId;
 use crate::preview;
-
-/// Identifies one document for the lifetime of the process, so results of
-/// background work (a save, a dialog) are applied only to the document that
-/// started it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct DocId(u64);
-
-impl DocId {
-    fn next() -> Self {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        Self(NEXT.fetch_add(1, Ordering::Relaxed))
-    }
-}
 
 /// The name shown for a document that has never been saved.
 pub const UNTITLED: &str = "Untitled";

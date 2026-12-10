@@ -1,11 +1,27 @@
 //! Documents the application can open, classified by file type.
 //!
-//! Loading and rendering live in later modules; this module only decides which
-//! viewer a path belongs to.
+//! Loading and rendering live in other modules; this module decides which
+//! viewer a path belongs to and hands out document identities.
 
 use std::ffi::OsStr;
 use std::fmt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Identifies one open document for the lifetime of the process, so results
+/// of background work (a save, a dialog, a PDF page render) are applied only
+/// to the document that started it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct DocId(u64);
+
+impl DocId {
+    /// A new identity, different from every other one in this process.
+    #[must_use]
+    pub fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
 
 /// File extensions treated as Markdown (compared case-insensitively).
 pub const MARKDOWN_EXTENSIONS: &[&str] = &["md", "markdown", "mdown", "mkd", "mkdn"];
@@ -158,6 +174,14 @@ mod tests {
         assert_eq!(document.path(), Path::new("docs/guide.md"));
         assert_eq!(document.kind(), DocumentKind::Markdown);
         assert_eq!(document.display_name(), "guide.md");
+    }
+
+    #[test]
+    fn doc_ids_are_unique() {
+        let a = DocId::next();
+        let b = DocId::next();
+        assert_ne!(a, b);
+        assert_eq!(a, a);
     }
 
     #[test]

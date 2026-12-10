@@ -6,10 +6,14 @@
 //!   widget can use Esc for its own purposes first. When the unsaved-changes
 //!   prompt is showing, Esc cancels it instead (see `App::update`).
 //! - Ctrl (Cmd on macOS) + N / O / S / Shift+S / E: new, open, save, save as,
-//!   cycle the view mode. These work while the editor has focus: the editor's
-//!   key binding ([`editor_binding`]) leaves them alone.
+//!   cycle the view mode. Ctrl + `=` (or `+`) / `-` / `0`: zoom the PDF in,
+//!   out, or to fit the width. These work while the editor has focus: the
+//!   editor's key binding ([`editor_binding`]) leaves them alone.
+//! - PageDown / PageUp / Home / End: next, previous, first and last PDF page,
+//!   when no widget handled the key (the editor uses them for the cursor).
 //! - A window close request becomes [`Message::CloseRequested`], so unsaved
-//!   changes can be guarded.
+//!   changes can be guarded, and a scale-factor change becomes
+//!   [`Message::ScaleFactorChanged`], so PDF pages stay sharp.
 //!
 //! Auto-repeated key presses are ignored, so holding a key does not flicker
 //! the window or open a dialog repeatedly.
@@ -39,6 +43,9 @@ pub fn from_event(event: Event, status: event::Status, _window: window::Id) -> O
             ..
         }) => from_key(&key, physical_key, modifiers, status),
         Event::Window(window::Event::CloseRequested) => Some(Message::CloseRequested),
+        Event::Window(window::Event::Rescaled(scale_factor)) => {
+            Some(Message::ScaleFactorChanged(scale_factor))
+        }
         _ => None,
     }
 }
@@ -60,17 +67,24 @@ pub fn from_key(
 
     match key {
         Key::Named(Named::F11) => Some(Message::ToggleFullscreen),
-        Key::Named(Named::Escape) if status == event::Status::Ignored => {
-            Some(Message::ExitFullscreen)
-        }
+        Key::Named(named) if status == event::Status::Ignored => match named {
+            Named::Escape => Some(Message::ExitFullscreen),
+            Named::PageDown => Some(Message::NextPage),
+            Named::PageUp => Some(Message::PreviousPage),
+            Named::Home => Some(Message::FirstPage),
+            Named::End => Some(Message::LastPage),
+            _ => None,
+        },
         _ => None,
     }
 }
 
-/// Maps Ctrl (Cmd on macOS) + letter commands to messages.
+/// Maps Ctrl (Cmd on macOS) + key commands to messages.
 ///
 /// Letters are matched by their Latin equivalent, so the shortcuts also work
-/// with non-Latin keyboard layouts.
+/// with non-Latin keyboard layouts. Zoom in accepts `=` and `+` with or
+/// without Shift, so it works on layouts where `+` needs Shift and on the
+/// numeric keypad.
 #[must_use]
 pub fn command(key: &Key, physical_key: Physical, modifiers: Modifiers) -> Option<Message> {
     if !modifiers.command() || modifiers.alt() {
@@ -86,6 +100,9 @@ pub fn command(key: &Key, physical_key: Physical, modifiers: Modifiers) -> Optio
         ('s', false) => Some(Message::Save),
         ('s', true) => Some(Message::SaveAs),
         ('e', false) => Some(Message::CycleViewMode),
+        ('=' | '+', _) => Some(Message::ZoomIn),
+        ('-', false) => Some(Message::ZoomOut),
+        ('0', false) => Some(Message::ZoomFitWidth),
         _ => None,
     }
 }
@@ -179,6 +196,11 @@ mod tests {
             ("s", Modifiers::COMMAND | Modifiers::SHIFT, Message::SaveAs),
             ("S", Modifiers::COMMAND | Modifiers::SHIFT, Message::SaveAs),
             ("e", Modifiers::COMMAND, Message::CycleViewMode),
+            ("=", Modifiers::COMMAND, Message::ZoomIn),
+            ("+", Modifiers::COMMAND | Modifiers::SHIFT, Message::ZoomIn),
+            ("+", Modifiers::COMMAND, Message::ZoomIn),
+            ("-", Modifiers::COMMAND, Message::ZoomOut),
+            ("0", Modifiers::COMMAND, Message::ZoomFitWidth),
         ];
         for (key, modifiers, expected) in cases {
             // Commands work even when the editor captured the key.
@@ -200,6 +222,9 @@ mod tests {
             ("s", Modifiers::COMMAND | Modifiers::ALT),
             ("n", Modifiers::COMMAND | Modifiers::SHIFT),
             ("q", Modifiers::COMMAND),
+            ("-", Modifiers::COMMAND | Modifiers::SHIFT),
+            ("0", Modifiers::COMMAND | Modifiers::SHIFT),
+            ("=", Modifiers::empty()),
         ] {
             assert_eq!(
                 shortcut(press(letter(key), modifiers, false), Ignored),
@@ -222,6 +247,30 @@ mod tests {
             false,
         );
         assert_eq!(shortcut(cyrillic, Ignored), Some(Message::Save));
+    }
+
+    #[test]
+    fn page_keys_navigate_only_when_nothing_handled_them() {
+        for (key, expected) in [
+            (Named::PageDown, Message::NextPage),
+            (Named::PageUp, Message::PreviousPage),
+            (Named::Home, Message::FirstPage),
+            (Named::End, Message::LastPage),
+        ] {
+            let event = press(Key::Named(key), Modifiers::empty(), false);
+            assert_eq!(shortcut(event.clone(), Ignored), Some(expected));
+            assert_eq!(shortcut(event, Captured), None, "{key:?} in the editor");
+            let shifted = press(Key::Named(key), Modifiers::SHIFT, false);
+            assert_eq!(shortcut(shifted, Ignored), None);
+        }
+    }
+
+    #[test]
+    fn scale_factor_changes_are_reported() {
+        assert_eq!(
+            shortcut(Event::Window(window::Event::Rescaled(2.0)), Ignored),
+            Some(Message::ScaleFactorChanged(2.0))
+        );
     }
 
     #[test]
@@ -277,6 +326,9 @@ mod tests {
             ("o", Modifiers::COMMAND),
             ("n", Modifiers::COMMAND),
             ("e", Modifiers::COMMAND),
+            ("=", Modifiers::COMMAND),
+            ("-", Modifiers::COMMAND),
+            ("0", Modifiers::COMMAND),
         ] {
             assert_eq!(
                 editor_binding(key_press(letter(key), modifiers, Some(key))),
