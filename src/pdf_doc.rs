@@ -28,6 +28,15 @@
 //! Until the new render arrives, the old image is shown stretched to the new
 //! size, so zooming never flashes blank pages. Results for another document
 //! never reach this one: the app checks the [`DocId`] first.
+//!
+//! # Typed zoom
+//!
+//! The toolbar's zoom percentage can be edited: [`PdfDoc::edit_zoom`] starts a
+//! *draft* holding the current percentage, the field's text replaces it as
+//! the user types, and [`PdfDoc::submit_zoom`] applies it if it parses
+//! ([`parse_zoom_percent`]), clamped to [`MIN_ZOOM`]..=[`MAX_ZOOM`]. Any zoom
+//! change made another way (buttons, shortcuts, fit width following a resize)
+//! drops the draft, so the field never shows a stale value.
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -73,6 +82,28 @@ pub const CACHE_BUDGET_BYTES: usize = 256 * 1024 * 1024;
 
 /// The viewport assumed until the real one is known.
 pub const DEFAULT_VIEWPORT: Size = Size::new(800.0, 600.0);
+
+/// Parses a typed zoom percentage: a whole number with optional surrounding
+/// whitespace and an optional trailing `%`, such as `150`, ` 150 ` or `150%`.
+/// The result is clamped to [`MIN_ZOOM`]..=[`MAX_ZOOM`] (25 to 500). Returns
+/// `None` for empty text, anything else that is not a whole number, and
+/// numbers too large to read (more than `u32::MAX`).
+#[must_use]
+pub fn parse_zoom_percent(text: &str) -> Option<u32> {
+    let text = text.trim();
+    let digits = text.strip_suffix('%').unwrap_or(text).trim_end();
+    if digits.is_empty() || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let percent: u32 = digits.parse().ok()?;
+    Some(percent.clamp(MIN_ZOOM_PERCENT, MAX_ZOOM_PERCENT))
+}
+
+/// [`MIN_ZOOM`] in percent.
+pub const MIN_ZOOM_PERCENT: u32 = 25;
+
+/// [`MAX_ZOOM`] in percent.
+pub const MAX_ZOOM_PERCENT: u32 = 500;
 
 /// How the zoom is chosen.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -146,6 +177,8 @@ pub struct PdfDoc {
     images: HashMap<usize, PageImage>,
     errors: HashMap<usize, PdfError>,
     in_flight: HashSet<usize>,
+    /// The text of the zoom field while the user edits it.
+    zoom_draft: Option<String>,
 }
 
 impl Drop for PdfDoc {
@@ -178,6 +211,7 @@ impl PdfDoc {
             images: HashMap::new(),
             errors: HashMap::new(),
             in_flight: HashSet::new(),
+            zoom_draft: None,
         }
     }
 
@@ -238,7 +272,25 @@ impl PdfDoc {
     /// The zoom in effect as a whole percentage, such as "125%".
     #[must_use]
     pub fn zoom_label(&self) -> String {
-        format!("{:.0}%", self.scale * 100.0)
+        format!("{}%", self.zoom_percent())
+    }
+
+    /// The zoom in effect as a whole number of percent, such as 125.
+    #[must_use]
+    pub fn zoom_percent(&self) -> u32 {
+        #[allow(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "the scale is positive and at most MAX_ZOOM"
+        )]
+        let percent = (self.scale * 100.0).round() as u32;
+        percent
+    }
+
+    /// The text of the zoom field while the user is editing it.
+    #[must_use]
+    pub fn zoom_draft(&self) -> Option<&str> {
+        self.zoom_draft.as_deref()
     }
 
     /// The window's scale factor pages are rendered for.
@@ -491,6 +543,7 @@ impl PdfDoc {
 
     /// Zooms to the next step above the current zoom.
     pub fn zoom_in(&mut self) -> Option<f32> {
+        self.zoom_draft = None;
         let next = ZOOM_STEPS
             .iter()
             .copied()
@@ -500,6 +553,7 @@ impl PdfDoc {
 
     /// Zooms to the next step below the current zoom.
     pub fn zoom_out(&mut self) -> Option<f32> {
+        self.zoom_draft = None;
         let next = ZOOM_STEPS
             .iter()
             .copied()
@@ -510,14 +564,54 @@ impl PdfDoc {
 
     /// Fits the widest page to the viewport's width.
     pub fn fit_width(&mut self) -> Option<f32> {
+        self.zoom_draft = None;
         self.rezoom(Zoom::FitWidth)
+    }
+
+    /// Starts editing the zoom percentage: the draft holds the current
+    /// value. Returns `false` (and changes nothing) unless the document is
+    /// open and has pages, which is when the toolbar shows the zoom.
+    pub fn edit_zoom(&mut self) -> bool {
+        if self.status != PdfStatus::Ready || self.pages.is_empty() {
+            return false;
+        }
+        self.zoom_draft = Some(self.zoom_percent().to_string());
+        true
+    }
+
+    /// The zoom field's text changed. Ignored unless the zoom is being
+    /// edited (a late edit after the draft was dropped).
+    pub fn set_zoom_draft(&mut self, text: String) {
+        if let Some(draft) = &mut self.zoom_draft {
+            *draft = text;
+        }
+    }
+
+    /// Stops editing the zoom without changing it.
+    pub fn cancel_zoom_edit(&mut self) {
+        self.zoom_draft = None;
+    }
+
+    /// Applies the typed zoom, if it parses, as a fixed scale (leaving fit
+    /// width, like the zoom buttons). Editing ends either way; invalid or
+    /// empty text leaves the zoom as it was. Returns where to scroll if the
+    /// layout changed.
+    pub fn submit_zoom(&mut self) -> Option<f32> {
+        let percent = parse_zoom_percent(&self.zoom_draft.take()?)?;
+        #[allow(clippy::cast_precision_loss, reason = "the percentage is at most 500")]
+        let scale = percent as f32 / 100.0;
+        self.rezoom(Zoom::Scale(scale))
     }
 
     /// Applies `zoom`, keeping the top of the view on the same spot of the
     /// current page. Returns where to scroll if the layout changed.
     fn rezoom(&mut self, zoom: Zoom) -> Option<f32> {
-        self.zoom = zoom;
+        let old_zoom = std::mem::replace(&mut self.zoom, zoom);
         let scale = self.target_scale();
+        if old_zoom != zoom || (scale - self.scale).abs() >= f32::EPSILON {
+            // The zoom changed some other way: what was typed is stale.
+            self.zoom_draft = None;
+        }
         if self.status != PdfStatus::Ready || (scale - self.scale).abs() < f32::EPSILON {
             self.scale = scale;
             return None;
@@ -920,6 +1014,153 @@ mod tests {
         assert!(doc.fit_width().is_some());
         assert!(close(doc.scale(), fit));
         assert_eq!(doc.fit_width(), None, "already fitted");
+    }
+
+    #[test]
+    fn typed_zoom_percentages_are_parsed_and_clamped() {
+        for (text, expected) in [
+            ("150", Some(150)),
+            ("150%", Some(150)),
+            (" 150 ", Some(150)),
+            ("\t150 % ", Some(150)),
+            ("0150", Some(150)),
+            ("9999", Some(500)),
+            ("500", Some(500)),
+            ("501", Some(500)),
+            ("25", Some(25)),
+            ("3", Some(25)),
+            ("0", Some(25)),
+            ("4294967295", Some(500)),
+            ("4294967296", None),
+            ("1234567890123456789012345678901234567890", None),
+            ("", None),
+            ("   ", None),
+            ("%", None),
+            ("abc", None),
+            ("15a", None),
+            ("1 50", None),
+            ("+150", None),
+            ("-150", None),
+            ("150%%", None),
+            ("%150", None),
+            ("1.5", None),
+            ("١٥٠", None),
+        ] {
+            assert_eq!(parse_zoom_percent(text), expected, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn typed_zoom_applies_a_fixed_scale_and_rerenders() {
+        let mut doc = ready(3, Size::new(1000.0, 700.0));
+        let _ = render_all(&mut doc);
+        assert_eq!(doc.zoom(), Zoom::FitWidth);
+        assert_eq!(doc.zoom_draft(), None);
+
+        assert!(doc.edit_zoom());
+        let fitted = doc.zoom_percent();
+        assert_eq!(doc.zoom_draft(), Some(fitted.to_string().as_str()));
+        doc.set_zoom_draft("150".into());
+        assert_eq!(doc.zoom_draft(), Some("150"));
+        let generation = doc.generation();
+        assert!(doc.submit_zoom().is_some());
+        assert_eq!(doc.zoom(), Zoom::Scale(1.5));
+        assert_eq!(doc.zoom_percent(), 150);
+        assert_eq!(doc.zoom_label(), "150%");
+        assert_eq!(doc.zoom_draft(), None);
+        assert_eq!(doc.generation(), generation + 1);
+        assert!(!doc.wanted_renders().is_empty(), "pages re-render");
+
+        // Clamped both ways.
+        for (text, percent) in [("9999", 500), ("3", 25), (" 120% ", 120)] {
+            assert!(doc.edit_zoom());
+            doc.set_zoom_draft(text.into());
+            let _ = doc.submit_zoom();
+            assert_eq!(doc.zoom_percent(), percent, "{text:?}");
+            assert_eq!(doc.zoom_draft(), None);
+        }
+    }
+
+    #[test]
+    fn invalid_or_cancelled_typed_zoom_changes_nothing() {
+        let mut doc = ready(3, Size::new(1000.0, 700.0));
+        let generation = doc.generation();
+        let long = "9".repeat(40);
+        for text in ["abc", "", "  ", long.as_str(), "12x"] {
+            assert!(doc.edit_zoom());
+            doc.set_zoom_draft(text.into());
+            assert_eq!(doc.submit_zoom(), None, "{text:?}");
+            assert_eq!(doc.zoom(), Zoom::FitWidth, "{text:?}");
+            assert_eq!(doc.zoom_draft(), None, "{text:?}");
+        }
+        assert_eq!(doc.generation(), generation);
+
+        assert!(doc.edit_zoom());
+        doc.set_zoom_draft("300".into());
+        doc.cancel_zoom_edit();
+        assert_eq!(doc.zoom_draft(), None);
+        assert_eq!(doc.submit_zoom(), None, "nothing to apply");
+        // A late edit after cancelling does not start a draft.
+        doc.set_zoom_draft("300".into());
+        assert_eq!(doc.zoom_draft(), None);
+        assert_eq!(doc.zoom(), Zoom::FitWidth);
+        assert_eq!(doc.generation(), generation);
+    }
+
+    #[test]
+    fn typing_the_fitted_zoom_leaves_fit_width() {
+        let mut doc = ready(1, Size::new(1000.0, 700.0));
+        assert!(doc.edit_zoom());
+        let percent = doc.zoom_percent();
+        let _ = doc.submit_zoom();
+        assert!(matches!(doc.zoom(), Zoom::Scale(_)));
+        assert_eq!(doc.zoom_percent(), percent);
+    }
+
+    #[test]
+    fn other_zoom_changes_drop_the_draft() {
+        let mut doc = ready(3, Size::new(1000.0, 700.0));
+        let actions: [fn(&mut PdfDoc) -> Option<f32>; 3] =
+            [PdfDoc::zoom_in, PdfDoc::zoom_out, PdfDoc::fit_width];
+        for action in actions {
+            assert!(doc.edit_zoom());
+            doc.set_zoom_draft("4".into());
+            let _ = action(&mut doc);
+            assert_eq!(doc.zoom_draft(), None);
+        }
+
+        // Even when the zoom cannot step any further.
+        let _ = doc.zoom_in();
+        while doc.zoom_in().is_some() {}
+        assert!(doc.edit_zoom());
+        assert_eq!(doc.zoom_in(), None);
+        assert_eq!(doc.zoom_draft(), None);
+
+        // Fit width follows a resize: the draft goes with the old zoom.
+        let _ = doc.fit_width();
+        assert!(doc.edit_zoom());
+        assert!(doc.set_viewport(Size::new(800.0, 700.0)).is_some());
+        assert_eq!(doc.zoom_draft(), None);
+
+        // A resize that keeps the zoom keeps the draft.
+        assert!(doc.edit_zoom());
+        doc.set_zoom_draft("2".into());
+        assert_eq!(doc.set_viewport(Size::new(800.0, 500.0)), None);
+        assert_eq!(doc.zoom_draft(), Some("2"));
+        let _ = doc.zoom_in();
+        assert!(doc.edit_zoom());
+        doc.set_zoom_draft("2".into());
+        let _ = doc.set_viewport(Size::new(1200.0, 900.0));
+        assert_eq!(doc.zoom_draft(), Some("2"), "a fixed zoom ignores resizes");
+    }
+
+    #[test]
+    fn zoom_cannot_be_typed_before_the_document_is_open() {
+        let mut doc = PdfDoc::loading("a.pdf".into());
+        assert!(!doc.edit_zoom());
+        assert_eq!(doc.zoom_draft(), None);
+        doc.opened(Vec::new());
+        assert!(!doc.edit_zoom(), "no pages, no zoom controls");
     }
 
     #[test]

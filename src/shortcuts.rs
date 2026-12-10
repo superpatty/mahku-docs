@@ -21,13 +21,18 @@
 //!   dragged over the window or leaving it become [`Message::FilesDragged`],
 //!   which marks the start of a new drop.
 //!
+//! - While the PDF zoom percentage is being typed ([`while_editing_zoom`]),
+//!   Esc cancels the typing instead of leaving fullscreen, the page keys do
+//!   not move the PDF, and every pointer press checks whether the zoom field
+//!   still has focus. Everything else works as above.
+//!
 //! Auto-repeated key presses are ignored, so holding a key does not flicker
 //! the window or open a dialog repeatedly.
 
 use iced::event::{self, Event};
 use iced::keyboard::{self, Key, Modifiers, key::Named, key::Physical};
 use iced::widget::text_editor;
-use iced::window;
+use iced::{mouse, touch, window};
 
 use crate::app::Message;
 
@@ -60,6 +65,47 @@ pub fn from_event(event: Event, status: event::Status, _window: window::Id) -> O
             Some(Message::WindowResized(size))
         }
         _ => None,
+    }
+}
+
+/// [`from_event`] while the zoom percentage is being typed.
+///
+/// The zoom field (an iced `text_input`) handles Esc itself: it releases
+/// focus and captures the key but reports nothing, so Esc here becomes
+/// [`Message::CancelZoomEdit`] whether or not it was captured, and never
+/// [`Message::ExitFullscreen`]. The field moves its cursor with Left, Right,
+/// Home and End, but does not use Page Up/Down or Up/Down; none of these
+/// move the PDF while typing. A pointer press anywhere becomes
+/// [`Message::CheckZoomFocus`], because the field has no "focus lost"
+/// event.
+#[must_use]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "signature fixed by `listen_with`"
+)]
+pub fn while_editing_zoom(
+    event: Event,
+    status: event::Status,
+    window: window::Id,
+) -> Option<Message> {
+    match &event {
+        Event::Mouse(mouse::Event::ButtonPressed(_))
+        | Event::Touch(touch::Event::FingerPressed { .. }) => Some(Message::CheckZoomFocus),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(named),
+            modifiers,
+            ..
+        }) if modifiers.is_empty() => match named {
+            Named::Escape => Some(Message::CancelZoomEdit),
+            Named::PageDown
+            | Named::PageUp
+            | Named::Home
+            | Named::End
+            | Named::ArrowUp
+            | Named::ArrowDown => None,
+            _ => from_event(event, status, window),
+        },
+        _ => from_event(event, status, window),
     }
 }
 
@@ -331,6 +377,89 @@ mod tests {
             let shifted = press(Key::Named(key), Modifiers::SHIFT, false);
             assert_eq!(shortcut(shifted, Ignored), None);
         }
+    }
+
+    fn editing(event: Event, status: event::Status) -> Option<Message> {
+        while_editing_zoom(event, status, window::Id::unique())
+    }
+
+    #[test]
+    fn escape_cancels_zoom_typing_instead_of_leaving_fullscreen() {
+        for status in [Ignored, Captured] {
+            assert_eq!(
+                editing(press(ESC, Modifiers::empty(), false), status),
+                Some(Message::CancelZoomEdit)
+            );
+        }
+        assert_eq!(editing(press(ESC, Modifiers::CTRL, false), Ignored), None);
+    }
+
+    #[test]
+    fn page_keys_do_not_move_the_pdf_while_typing_a_zoom() {
+        for key in [
+            Named::PageDown,
+            Named::PageUp,
+            Named::Home,
+            Named::End,
+            Named::ArrowUp,
+            Named::ArrowDown,
+        ] {
+            for status in [Ignored, Captured] {
+                let event = press(Key::Named(key), Modifiers::empty(), false);
+                assert_eq!(editing(event, status), None, "{key:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn pointer_presses_check_the_zoom_field_focus() {
+        use iced::{Point, touch};
+        for event in [
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Right)),
+            Event::Touch(touch::Event::FingerPressed {
+                id: touch::Finger(0),
+                position: Point::ORIGIN,
+            }),
+        ] {
+            for status in [Ignored, Captured] {
+                assert_eq!(
+                    editing(event.clone(), status),
+                    Some(Message::CheckZoomFocus)
+                );
+            }
+        }
+        let released = Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left));
+        assert_eq!(editing(released, Ignored), None);
+    }
+
+    #[test]
+    fn other_shortcuts_work_while_typing_a_zoom() {
+        for status in [Ignored, Captured] {
+            assert_eq!(
+                editing(press(letter("="), Modifiers::COMMAND, false), status),
+                Some(Message::ZoomIn)
+            );
+            assert_eq!(
+                editing(press(F11, Modifiers::empty(), false), status),
+                Some(Message::ToggleFullscreen)
+            );
+            assert_eq!(
+                editing(press(letter("1"), Modifiers::empty(), false), status),
+                None
+            );
+            assert_eq!(
+                editing(
+                    press(Key::Named(Named::Enter), Modifiers::empty(), false),
+                    status
+                ),
+                None
+            );
+        }
+        assert_eq!(
+            editing(Event::Window(window::Event::CloseRequested), Ignored),
+            Some(Message::CloseRequested)
+        );
     }
 
     #[test]

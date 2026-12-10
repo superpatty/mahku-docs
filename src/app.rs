@@ -75,7 +75,7 @@ use crate::folder::{self, Folder, FolderId, Listing};
 use crate::markdown_doc::MarkdownDoc;
 use crate::pdf_doc::{PageImage, PdfDoc};
 use crate::pdf_engine::{PageSize, PdfEngine, PdfError};
-use crate::pdf_view::PDF_SCROLL_ID;
+use crate::pdf_view::{PDF_SCROLL_ID, ZOOM_INPUT_ID};
 use crate::pdfium_engine::PdfiumEngine;
 use crate::platform::{Platform, System};
 use crate::session::{self, Baseline, Conflict, Restorable, Startup, Store, StoredDoc, Writer};
@@ -190,6 +190,20 @@ pub enum Message {
     ZoomOut,
     /// Fit the page width to the window (Ctrl+0).
     ZoomFitWidth,
+    /// The zoom percentage was clicked: edit it in a text field.
+    EditZoom,
+    /// The text in the zoom field changed.
+    ZoomInput(String),
+    /// Enter in the zoom field: apply the typed percentage (if it is one)
+    /// and stop editing.
+    SubmitZoom,
+    /// Esc while editing the zoom: stop editing without changing the zoom.
+    CancelZoomEdit,
+    /// The pointer was pressed while the zoom was being edited: find out
+    /// whether the zoom field still has focus.
+    CheckZoomFocus,
+    /// Whether the zoom field has focus; editing stops if it lost it.
+    ZoomFocused(bool),
     /// The window's scale factor is now this.
     ScaleFactorChanged(f32),
 
@@ -260,6 +274,35 @@ pub enum Message {
         /// Whether it succeeded, or the error message.
         result: Result<(), String>,
     },
+}
+
+impl Message {
+    /// Whether this is a message for the PDF viewer (`App::update_pdf`).
+    fn is_pdf(&self) -> bool {
+        matches!(
+            self,
+            Self::PdfOpened(..)
+                | Self::PdfPageRendered { .. }
+                | Self::PdfScrolled(_)
+                | Self::PdfViewportResized(_)
+                | Self::NextPage
+                | Self::PreviousPage
+                | Self::FirstPage
+                | Self::LastPage
+                | Self::ScrollUp
+                | Self::ScrollDown
+                | Self::ZoomIn
+                | Self::ZoomOut
+                | Self::ZoomFitWidth
+                | Self::EditZoom
+                | Self::ZoomInput(_)
+                | Self::SubmitZoom
+                | Self::CancelZoomEdit
+                | Self::CheckZoomFocus
+                | Self::ZoomFocused(_)
+                | Self::ScaleFactorChanged(_)
+        )
+    }
 }
 
 /// Which panes of a Markdown document are visible.
@@ -486,6 +529,10 @@ impl fmt::Debug for App {
 fn focus_editor() -> Task<Message> {
     operation::focus(view::EDITOR_ID)
 }
+
+/// A function that maps runtime events to messages, as
+/// [`event::listen_with`] takes it.
+pub type EventHandler = fn(iced::Event, event::Status, window::Id) -> Option<Message>;
 
 /// The initial share of the width given to the editor.
 pub const INITIAL_SPLIT_RATIO: f32 = 0.5;
@@ -844,20 +891,7 @@ impl App {
                 Task::none()
             }
 
-            message @ (Message::PdfOpened(..)
-            | Message::PdfPageRendered { .. }
-            | Message::PdfScrolled(_)
-            | Message::PdfViewportResized(_)
-            | Message::NextPage
-            | Message::PreviousPage
-            | Message::FirstPage
-            | Message::LastPage
-            | Message::ScrollUp
-            | Message::ScrollDown
-            | Message::ZoomIn
-            | Message::ZoomOut
-            | Message::ZoomFitWidth
-            | Message::ScaleFactorChanged(_)) => self.update_pdf(message),
+            message if message.is_pdf() => self.update_pdf(message),
 
             message @ (Message::SessionStarted(_)
             | Message::SessionTick
@@ -1385,6 +1419,12 @@ impl App {
             Message::ZoomIn => self.with_current_pdf(PdfDoc::zoom_in),
             Message::ZoomOut => self.with_current_pdf(PdfDoc::zoom_out),
             Message::ZoomFitWidth => self.with_current_pdf(PdfDoc::fit_width),
+            message @ (Message::EditZoom
+            | Message::ZoomInput(_)
+            | Message::CancelZoomEdit
+            | Message::CheckZoomFocus
+            | Message::ZoomFocused(_)) => self.edit_zoom(message),
+            Message::SubmitZoom => self.with_current_pdf(PdfDoc::submit_zoom),
             Message::ScaleFactorChanged(scale_factor) => {
                 self.scale_factor = scale_factor;
                 self.with_current_pdf(|pdf| {
@@ -1393,6 +1433,56 @@ impl App {
                 })
             }
             _ => Task::none(),
+        }
+    }
+
+    /// Editing the zoom percentage in the PDF toolbar (applying it is
+    /// [`PdfDoc::submit_zoom`]).
+    ///
+    /// The field has no "focus lost" event in iced 0.14, so while the zoom
+    /// is being edited every pointer press asks whether the field still has
+    /// focus, and editing stops if it does not (a click elsewhere).
+    fn edit_zoom(&mut self, message: Message) -> Task<Message> {
+        let Screen::Pdf(pdf) = &mut self.screen else {
+            return Task::none();
+        };
+        match message {
+            // Focusing puts the cursor at the end; then select the value so
+            // typing replaces it.
+            Message::EditZoom if pdf.edit_zoom() => {
+                operation::focus(ZOOM_INPUT_ID).chain(operation::select_all(ZOOM_INPUT_ID))
+            }
+            Message::ZoomInput(text) => {
+                pdf.set_zoom_draft(text);
+                Task::none()
+            }
+            Message::CancelZoomEdit | Message::ZoomFocused(false) => {
+                pdf.cancel_zoom_edit();
+                Task::none()
+            }
+            Message::CheckZoomFocus if pdf.zoom_draft().is_some() => {
+                operation::is_focused(ZOOM_INPUT_ID).map(Message::ZoomFocused)
+            }
+            _ => Task::none(),
+        }
+    }
+
+    /// Whether the zoom percentage is being edited.
+    #[must_use]
+    pub fn editing_zoom(&self) -> bool {
+        self.pdf().is_some_and(|pdf| pdf.zoom_draft().is_some())
+    }
+
+    /// How the shortcut subscription maps runtime events to messages:
+    /// [`shortcuts::while_editing_zoom`] while the zoom is being typed (Esc
+    /// and the page keys belong to the zoom field, and pointer presses may
+    /// have taken its focus away), [`shortcuts::from_event`] otherwise.
+    #[must_use]
+    pub fn event_handler(&self) -> EventHandler {
+        if self.editing_zoom() {
+            shortcuts::while_editing_zoom
+        } else {
+            shortcuts::from_event
         }
     }
 
@@ -1635,7 +1725,7 @@ impl App {
     /// to be written, for changes in the open folder, and for the pointer
     /// while the sidebar is being resized.
     pub fn subscription(&self) -> Subscription<Message> {
-        let mut subscriptions = vec![event::listen_with(shortcuts::from_event)];
+        let mut subscriptions = vec![event::listen_with(self.event_handler())];
         if self.hot_exit.writable() && self.hot_exit.writer.wants_ticks() {
             subscriptions.push(Subscription::run(session::ticks).map(|()| Message::SessionTick));
         }
@@ -2023,11 +2113,137 @@ mod tests {
             Message::ZoomIn,
             Message::ZoomOut,
             Message::ZoomFitWidth,
+            Message::EditZoom,
+            Message::ZoomInput("150".into()),
+            Message::SubmitZoom,
+            Message::CancelZoomEdit,
+            Message::CheckZoomFocus,
+            Message::ZoomFocused(false),
             Message::ScaleFactorChanged(2.0),
         ] {
             assert_eq!(drive(app.update(message), None), TaskRun::default());
         }
         assert!(matches!(app.screen(), Screen::Empty));
+        assert!(!app.editing_zoom());
+    }
+
+    #[test]
+    fn typing_a_zoom_focuses_selects_and_applies() {
+        let (mut app, engine) = pdf_app();
+        let _ = send(
+            &mut app,
+            Message::PdfViewportResized(Size::new(800.0, 600.0)),
+        );
+        let _ = app.subscription();
+        assert_eq!(
+            app.event_handler() as *const () as usize,
+            shortcuts::from_event as *const () as usize
+        );
+
+        // Focus the field, then select its value.
+        let run = drive(app.update(Message::EditZoom), None);
+        assert_eq!(run.widget_operations, 2);
+        assert!(app.editing_zoom());
+        assert_eq!(
+            app.event_handler() as *const () as usize,
+            shortcuts::while_editing_zoom as *const () as usize
+        );
+        let _ = app.subscription();
+
+        // Asking about focus is only needed while editing.
+        assert_eq!(
+            drive(app.update(Message::CheckZoomFocus), None).widget_operations,
+            1
+        );
+        let _ = send(&mut app, Message::ZoomFocused(true));
+        assert!(app.editing_zoom());
+
+        let _ = send(&mut app, Message::ZoomInput("150".into()));
+        let renders = engine.renders().len();
+        let generation = app.pdf().unwrap().generation();
+        let _ = send(&mut app, Message::SubmitZoom);
+        let pdf = app.pdf().unwrap();
+        assert_eq!(pdf.zoom(), Zoom::Scale(1.5));
+        assert_eq!(pdf.generation(), generation + 1);
+        assert!(engine.renders().len() > renders, "pages re-render");
+        assert!(!app.editing_zoom());
+        assert_eq!(
+            app.event_handler() as *const () as usize,
+            shortcuts::from_event as *const () as usize
+        );
+        assert_eq!(
+            drive(app.update(Message::CheckZoomFocus), None),
+            TaskRun::default()
+        );
+
+        // Losing focus or Esc ends editing without a change.
+        for end in [Message::ZoomFocused(false), Message::CancelZoomEdit] {
+            let _ = send(&mut app, Message::EditZoom);
+            let _ = send(&mut app, Message::ZoomInput("300".into()));
+            let _ = send(&mut app, end);
+            assert!(!app.editing_zoom());
+            assert_eq!(app.pdf().unwrap().zoom(), Zoom::Scale(1.5));
+        }
+    }
+
+    #[test]
+    fn the_zoom_draft_does_not_outlive_its_zoom_or_document() {
+        let (mut app, _) = pdf_app();
+        let _ = send(
+            &mut app,
+            Message::PdfViewportResized(Size::new(800.0, 600.0)),
+        );
+        let edit = |app: &mut App| {
+            let _ = send(app, Message::EditZoom);
+            let _ = send(app, Message::ZoomInput("3".into()));
+            assert!(app.editing_zoom());
+        };
+
+        // Fit width follows the window, and the draft goes with the old zoom.
+        edit(&mut app);
+        let _ = send(
+            &mut app,
+            Message::PdfViewportResized(Size::new(1000.0, 600.0)),
+        );
+        assert!(!app.editing_zoom());
+        assert_eq!(app.pdf().unwrap().zoom(), Zoom::FitWidth);
+
+        for zoom in [Message::ZoomIn, Message::ZoomOut, Message::ZoomFitWidth] {
+            edit(&mut app);
+            let _ = send(&mut app, zoom.clone());
+            assert!(!app.editing_zoom(), "{zoom:?}");
+        }
+
+        edit(&mut app);
+        let _ = send(&mut app, Message::CloseDocument);
+        assert!(app.pdf().is_none());
+        let _ = send(&mut app, Message::FileDropped("paper.pdf".into()));
+        assert!(app.pdf().is_some());
+        assert!(!app.editing_zoom());
+
+        edit(&mut app);
+        let _ = send(&mut app, Message::FilesDragged);
+        let _ = send(&mut app, Message::FileDropped("other.pdf".into()));
+        assert_eq!(app.pdf().unwrap().path(), Path::new("other.pdf"));
+        assert!(!app.editing_zoom());
+        // A late keystroke for the old field changes nothing.
+        let _ = send(&mut app, Message::ZoomInput("4".into()));
+        assert!(!app.editing_zoom());
+    }
+
+    #[test]
+    fn zoom_cannot_be_typed_while_the_pdf_is_loading() {
+        let (mut app, _task) = App::with_services(
+            &options(false, Some(Path::new("paper.pdf"))),
+            Arc::new(crate::test_support::FakePlatform::default()),
+            Arc::new(FakeEngine::default()),
+            None,
+        );
+        assert_eq!(
+            drive(app.update(Message::EditZoom), None),
+            TaskRun::default()
+        );
+        assert!(!app.editing_zoom());
     }
 
     #[test]

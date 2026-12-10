@@ -7,11 +7,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-use iced::Task;
 use iced::window::{self, Mode};
+use iced::{Event, Font, Pixels, Size, Task, Theme, event, mouse};
+use iced_test::core::renderer::Headless;
+use iced_test::core::widget::operation::{Outcome, black_box};
+use iced_test::core::{clipboard, widget};
 use iced_test::futures::futures::StreamExt;
 use iced_test::futures::futures::executor::block_on;
+use iced_test::runtime::user_interface::{self, UserInterface};
 use iced_test::runtime::{Action, task};
+use iced_test::selector::{Bounded, Selector};
 
 use crate::app::{App, Message};
 use crate::cli::Options;
@@ -464,6 +469,162 @@ pub fn settle(app: &mut App, task: Task<Message>) -> bool {
         exited |= send(app, message);
     }
     exited
+}
+
+/// Drives an app through its real view, like the runtime does and unlike
+/// the one-shot `iced_test` simulator: widget state (such as focus) survives
+/// between frames, the view is rebuilt after every message, widget
+/// operations from tasks (focus, select all, "is it focused?") are applied,
+/// and each event also goes through the app's shortcut subscription
+/// ([`App::event_handler`]) with the status the widgets gave it.
+pub struct Harness {
+    pub app: App,
+    /// Every message the app received through the harness, in order.
+    pub sent: Vec<Message>,
+    renderer: iced::Renderer,
+    cache: Option<user_interface::Cache>,
+    cursor: mouse::Cursor,
+    window: window::Id,
+}
+
+impl Harness {
+    /// The window size, the same as the simulator's default.
+    pub const SIZE: Size = Size::new(1024.0, 768.0);
+
+    pub fn new(app: App) -> Self {
+        // The simulator's renderer: the backend from `ICED_TEST_BACKEND`
+        // (tiny-skia, see .cargo/config.toml), never a GPU by accident.
+        let backend = std::env::var("ICED_TEST_BACKEND").unwrap_or_else(|_| "tiny-skia".to_owned());
+        let renderer = block_on(iced::Renderer::new(
+            Font::with_name("Fira Sans"),
+            Pixels(16.0),
+            Some(&backend),
+        ))
+        .expect("a headless renderer");
+        Self {
+            app,
+            sent: Vec::new(),
+            renderer,
+            cache: Some(user_interface::Cache::default()),
+            cursor: mouse::Cursor::Unavailable,
+            window: window::Id::unique(),
+        }
+    }
+
+    fn with_ui<T>(
+        &mut self,
+        f: impl FnOnce(&mut UserInterface<'_, Message, Theme, iced::Renderer>, &mut iced::Renderer) -> T,
+    ) -> T {
+        let cache = self.cache.take().expect("the cache is back");
+        let mut ui = UserInterface::build(self.app.view(), Self::SIZE, cache, &mut self.renderer);
+        let output = f(&mut ui, &mut self.renderer);
+        self.cache = Some(ui.into_cache());
+        output
+    }
+
+    /// The first widget `selector` matches in the current view.
+    pub fn find<S>(&mut self, selector: S) -> Option<S::Output>
+    where
+        S: Selector + Send,
+        S::Output: Clone + Send,
+    {
+        let mut operation = selector.find();
+        self.with_ui(|ui, renderer| ui.operate(renderer, &mut black_box(&mut operation)));
+        match widget::Operation::finish(&operation) {
+            Outcome::Some(output) => output,
+            _ => None,
+        }
+    }
+
+    /// Points at the middle of what `selector` matches and clicks there.
+    pub fn click<S>(&mut self, selector: S) -> Vec<event::Status>
+    where
+        S: Selector + Send,
+        S::Output: Bounded + Clone + Send,
+    {
+        let description = selector.description();
+        let target = self
+            .find(selector)
+            .unwrap_or_else(|| panic!("nothing matches {description}"));
+        let bounds = target.visible_bounds().expect("the target is visible");
+        self.cursor = mouse::Cursor::Available(bounds.center());
+        self.simulate(iced_test::simulator::click())
+    }
+
+    /// Types `text` one key at a time.
+    pub fn typewrite(&mut self, text: &str) -> Vec<event::Status> {
+        self.simulate(iced_test::simulator::typewrite(text))
+    }
+
+    /// Presses and releases `key`; returns the status of the press.
+    pub fn tap_key(&mut self, key: impl Into<iced::keyboard::Key>) -> event::Status {
+        self.simulate(iced_test::simulator::tap_key(key, None))[0]
+    }
+
+    /// Feeds `events` one at a time to the widgets and then to the shortcut
+    /// subscription, applying the messages they produce (and their tasks)
+    /// before the next event. Returns the widgets' status for each event.
+    pub fn simulate(&mut self, events: impl IntoIterator<Item = Event>) -> Vec<event::Status> {
+        let mut statuses = Vec::new();
+        for event in events {
+            let handler = self.app.event_handler();
+            let cursor = self.cursor;
+            let mut messages = Vec::new();
+            let status = self.with_ui(|ui, renderer| {
+                let (_, statuses) = ui.update(
+                    std::slice::from_ref(&event),
+                    cursor,
+                    renderer,
+                    &mut clipboard::Null,
+                    &mut messages,
+                );
+                statuses[0]
+            });
+            messages.extend(handler(event, status, self.window));
+            for message in messages {
+                self.send(message);
+            }
+            statuses.push(status);
+        }
+        statuses
+    }
+
+    /// Applies `message` and runs its tasks to completion.
+    pub fn send(&mut self, message: Message) {
+        self.sent.push(message.clone());
+        let task = self.app.update(message);
+        let Some(mut stream) = task::into_stream(task) else {
+            return;
+        };
+        let mut messages = Vec::new();
+        block_on(async {
+            while let Some(action) = stream.next().await {
+                match action {
+                    Action::Output(message) => messages.push(message),
+                    Action::Widget(operation) => self.operate(operation),
+                    Action::Window(window::Action::GetLatest(reply)) => {
+                        reply.send(None).unwrap();
+                    }
+                    other => panic!("unexpected action: {other:?}"),
+                }
+            }
+        });
+        for message in messages {
+            self.send(message);
+        }
+    }
+
+    fn operate(&mut self, operation: Box<dyn widget::Operation>) {
+        self.with_ui(|ui, renderer| {
+            let mut next = Some(operation);
+            while let Some(mut current) = next.take() {
+                ui.operate(renderer, current.as_mut());
+                if let Outcome::Chain(chained) = current.finish() {
+                    next = Some(chained);
+                }
+            }
+        });
+    }
 }
 
 #[test]

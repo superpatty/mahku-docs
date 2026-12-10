@@ -7,7 +7,7 @@
 //! while a re-render at a new zoom is on its way, or a placeholder.
 
 use iced::widget::{
-    Column, Row, button, column, container, image, scrollable, sensor, space, text,
+    Column, Row, button, column, container, image, scrollable, sensor, space, text, text_input,
 };
 use iced::{Center, Color, ContentFit, Element, Fill, Font, Length, Theme, border};
 
@@ -47,6 +47,13 @@ pub const ZOOM_IN: &str = "+";
 /// Toolbar button: fit the page width to the window.
 pub const FIT_WIDTH: &str = "Fit width";
 
+/// The widget id of the zoom field (the editable zoom percentage).
+pub const ZOOM_INPUT_ID: &str = "pdf-zoom";
+
+/// The width of the zoom percentage, shown or edited, so the toolbar does
+/// not move when editing starts.
+pub const ZOOM_FIELD_WIDTH: f32 = 52.0;
+
 /// Adds the PDF controls to the toolbar: the document name, then page
 /// navigation and zoom once the document is open.
 /// In a `compact` toolbar the gaps are fixed instead of flexible.
@@ -68,7 +75,7 @@ pub fn toolbar_controls<'a>(
             .push(button(NEXT_PAGE).on_press(Message::NextPage))
             .push(space().width(12))
             .push(button(ZOOM_OUT).on_press(Message::ZoomOut))
-            .push(text(doc.zoom_label()))
+            .push(zoom_field(doc))
             .push(button(ZOOM_IN).on_press(Message::ZoomIn))
             .push(
                 button(FIT_WIDTH)
@@ -81,6 +88,27 @@ pub fn toolbar_controls<'a>(
             );
     }
     bar
+}
+
+/// The zoom percentage: a borderless button that starts editing when
+/// clicked, or, while editing, a text field (Enter applies, Esc cancels).
+/// Both have the same size.
+fn zoom_field(doc: &PdfDoc) -> Element<'_, Message> {
+    match doc.zoom_draft() {
+        Some(draft) => text_input("", draft)
+            .id(ZOOM_INPUT_ID)
+            .on_input(Message::ZoomInput)
+            .on_submit(Message::SubmitZoom)
+            .align_x(Center)
+            .width(ZOOM_FIELD_WIDTH)
+            .into(),
+        None => button(text(doc.zoom_label()).width(Fill).center())
+            .style(zoom_label)
+            .padding([5, 4])
+            .width(ZOOM_FIELD_WIDTH)
+            .on_press(Message::EditZoom)
+            .into(),
+    }
 }
 
 /// The body of the PDF screen.
@@ -183,6 +211,24 @@ fn sheet(doc: &PdfDoc, page: usize) -> Element<'_, Message> {
         .into()
 }
 
+/// The zoom percentage reads as plain text, with a light background on
+/// hover to show it can be clicked.
+fn zoom_label(theme: &Theme, status: button::Status) -> button::Style {
+    let palette = theme.extended_palette();
+    let base = button::Style {
+        text_color: palette.background.base.text,
+        border: border::rounded(2),
+        ..button::Style::default()
+    };
+    match status {
+        button::Status::Hovered | button::Status::Pressed => button::Style {
+            background: Some(palette.background.weak.color.into()),
+            ..base
+        },
+        button::Status::Active | button::Status::Disabled => base,
+    }
+}
+
 /// The surface behind the pages, a shade off the window background so the
 /// white paper stands out.
 fn backdrop(theme: &Theme) -> container::Style {
@@ -209,10 +255,13 @@ mod tests {
     use super::*;
     use crate::app::App;
     use crate::cli::Options;
+    use crate::pdf_doc::Zoom;
     use crate::pdf_engine::PageSize;
     use crate::test_support::{
-        FakeEngine, app_with_engine, fixture, real_engine, send, snapshot_dir,
+        FakeEngine, Harness, app_with_engine, fixture, real_engine, send, snapshot_dir,
     };
+    use iced::event::Status;
+    use iced::keyboard::{self, Key, Modifiers, key::Named};
     use iced::mouse::{self, ScrollDelta};
     use iced::{Event, Point, Size};
     use iced_test::{selector, simulator};
@@ -268,12 +317,277 @@ mod tests {
             (ZOOM_OUT, Message::ZoomOut),
             (ZOOM_IN, Message::ZoomIn),
             (FIT_WIDTH, Message::ZoomFitWidth),
+            (pdf.zoom_label().as_str(), Message::EditZoom),
             ("Open", Message::Open),
             (crate::view::CLOSE, Message::CloseDocument),
             ("New", Message::New),
         ] {
             assert_eq!(click(&app, label), vec![message], "{label}");
         }
+    }
+
+    /// A harness on a PDF with three pages, fit to the width, with the
+    /// zoom field opened by clicking the percentage.
+    fn editing(engine: FakeEngine) -> Harness {
+        let mut ui = Harness::new(pdf_app(engine));
+        let label = ui.app.pdf().unwrap().zoom_label();
+        let _ = ui.click(label.as_str());
+        assert!(ui.app.editing_zoom());
+        ui
+    }
+
+    fn draft(ui: &Harness) -> Option<String> {
+        ui.app.pdf().unwrap().zoom_draft().map(str::to_owned)
+    }
+
+    #[test]
+    fn clicking_the_zoom_opens_a_field_with_the_value_selected() {
+        let engine = Arc::new(FakeEngine::default());
+        let (app, _, engine) = app_with_engine(
+            &Options {
+                fullscreen: false,
+                file: Some("paper.pdf".into()),
+            },
+            engine,
+        );
+        let mut ui = Harness::new(app);
+        let pdf = ui.app.pdf().unwrap();
+        let (label, percent, generation) = (pdf.zoom_label(), pdf.zoom_percent(), pdf.generation());
+        assert_eq!(pdf.zoom(), Zoom::FitWidth);
+        assert!(ui.find(selector::id(ZOOM_INPUT_ID)).is_none());
+        assert!(ui.find(label.as_str()).is_some());
+
+        let _ = ui.click(label.as_str());
+        assert_eq!(draft(&ui), Some(percent.to_string()));
+        // The field replaces the label and has focus.
+        assert!(ui.find(label.as_str()).is_none());
+        let field = ui
+            .find(selector::id(ZOOM_INPUT_ID))
+            .expect("the zoom field");
+        let focused = ui
+            .find(selector::is_focused())
+            .expect("something has focus");
+        assert_eq!(field.bounds(), focused.bounds());
+
+        // The value was selected, so typing replaces it.
+        let renders = engine.renders().len();
+        // Every key press (not the releases) is captured by the field.
+        assert!(
+            ui.typewrite("150")
+                .iter()
+                .step_by(2)
+                .all(|s| *s == Status::Captured)
+        );
+        assert_eq!(draft(&ui).as_deref(), Some("150"));
+        assert_eq!(
+            ui.app.pdf().unwrap().zoom(),
+            Zoom::FitWidth,
+            "not applied yet"
+        );
+
+        assert_eq!(ui.tap_key(Named::Enter), Status::Captured);
+        let pdf = ui.app.pdf().unwrap();
+        assert_eq!(pdf.zoom(), Zoom::Scale(1.5));
+        assert_eq!(pdf.zoom_label(), "150%");
+        assert_eq!(pdf.zoom_draft(), None);
+        assert_eq!(pdf.generation(), generation + 1);
+        let width = pdf.render_size(0).0;
+        let new_renders = &engine.renders()[renders..];
+        assert!(!new_renders.is_empty(), "pages re-render");
+        assert!(
+            new_renders
+                .iter()
+                .all(|r| r.width == pdf.render_size(r.page).0)
+        );
+        assert!(new_renders.iter().any(|r| r.page == 0 && r.width == width));
+
+        // The field is gone, focus with it; the label shows the new zoom.
+        assert!(ui.find(selector::id(ZOOM_INPUT_ID)).is_none());
+        assert!(ui.find(selector::is_focused()).is_none());
+        assert!(ui.find("150%").is_some());
+        assert!(!ui.sent.contains(&Message::ExitFullscreen));
+    }
+
+    #[test]
+    fn typed_zooms_are_clamped_or_ignored() {
+        let long = "1".repeat(40);
+        for (typed, expected) in [
+            ("9999", Some(500)),
+            ("3", Some(25)),
+            ("150%", Some(150)),
+            (" 150 ", Some(150)),
+            ("abc", None),
+            ("", None),
+            (long.as_str(), None),
+            ("1x0", None),
+        ] {
+            let mut ui = editing(FakeEngine::default());
+            let before = ui.app.pdf().unwrap().zoom_percent();
+            let generation = ui.app.pdf().unwrap().generation();
+            if typed.is_empty() {
+                let _ = ui.tap_key(Named::Backspace);
+            } else {
+                let _ = ui.typewrite(typed);
+            }
+            assert_eq!(draft(&ui).as_deref(), Some(typed));
+            let _ = ui.tap_key(Named::Enter);
+            let pdf = ui.app.pdf().unwrap();
+            assert_eq!(pdf.zoom_draft(), None, "{typed:?}");
+            if let Some(percent) = expected {
+                assert_eq!(pdf.zoom_percent(), percent, "{typed:?}");
+                assert!(matches!(pdf.zoom(), Zoom::Scale(_)), "{typed:?}");
+            } else {
+                assert_eq!(pdf.zoom(), Zoom::FitWidth, "{typed:?}");
+                assert_eq!(pdf.zoom_percent(), before, "{typed:?}");
+                assert_eq!(pdf.generation(), generation, "{typed:?}");
+                // The label is back, showing the zoom in effect.
+                let label = pdf.zoom_label();
+                assert!(ui.find(label.as_str()).is_some());
+                assert!(ui.find(selector::id(ZOOM_INPUT_ID)).is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn escape_cancels_typing_without_leaving_fullscreen() {
+        let mut ui = Harness::new(
+            app_with_engine(
+                &Options {
+                    fullscreen: true,
+                    file: Some("paper.pdf".into()),
+                },
+                Arc::new(FakeEngine::default()),
+            )
+            .0,
+        );
+        let label = ui.app.pdf().unwrap().zoom_label();
+        let _ = ui.click(label.as_str());
+        let _ = ui.typewrite("300");
+        // iced's text_input captures Esc (and drops its focus) but reports
+        // nothing; the shortcut subscription turns it into a cancel.
+        assert_eq!(ui.tap_key(Named::Escape), Status::Captured);
+        assert!(ui.sent.contains(&Message::CancelZoomEdit));
+        assert!(!ui.sent.contains(&Message::ExitFullscreen));
+        assert!(ui.app.is_fullscreen());
+        let pdf = ui.app.pdf().unwrap();
+        assert_eq!(pdf.zoom_draft(), None);
+        assert_eq!(pdf.zoom(), Zoom::FitWidth);
+        assert!(ui.find(label.as_str()).is_some());
+
+        // Once the field is gone, Esc leaves fullscreen as before.
+        assert_eq!(ui.tap_key(Named::Escape), Status::Ignored);
+        assert!(ui.sent.contains(&Message::ExitFullscreen));
+    }
+
+    #[test]
+    fn page_keys_stay_in_the_field_and_ctrl_shortcuts_still_work() {
+        let mut ui = editing(FakeEngine::default());
+        let _ = ui.typewrite("2");
+        let page = ui.app.pdf().unwrap().current_page();
+        let scroll = ui.app.pdf().unwrap().scroll_y();
+        for key in [
+            Named::PageDown,
+            Named::PageUp,
+            Named::ArrowDown,
+            Named::ArrowUp,
+            Named::Home,
+            Named::End,
+            Named::ArrowLeft,
+            Named::ArrowRight,
+        ] {
+            let _ = ui.tap_key(key);
+        }
+        for moved in [
+            Message::NextPage,
+            Message::PreviousPage,
+            Message::FirstPage,
+            Message::LastPage,
+            Message::ScrollUp,
+            Message::ScrollDown,
+        ] {
+            assert!(!ui.sent.contains(&moved), "{moved:?}");
+        }
+        let pdf = ui.app.pdf().unwrap();
+        assert_eq!(pdf.current_page(), page);
+        assert!((pdf.scroll_y() - scroll).abs() < f32::EPSILON);
+        assert_eq!(pdf.zoom_draft(), Some("2"));
+
+        // Ctrl+= zooms in, which replaces the draft.
+        let _ = ui.simulate([
+            Event::Keyboard(keyboard::Event::ModifiersChanged(Modifiers::CTRL)),
+            Event::Keyboard(keyboard::Event::KeyPressed {
+                key: Key::Character("=".into()),
+                modified_key: Key::Character("=".into()),
+                physical_key: keyboard::key::Physical::Code(keyboard::key::Code::Equal),
+                location: keyboard::Location::Standard,
+                modifiers: Modifiers::CTRL,
+                text: None,
+                repeat: false,
+            }),
+        ]);
+        assert!(ui.sent.contains(&Message::ZoomIn));
+        let pdf = ui.app.pdf().unwrap();
+        assert_eq!(pdf.zoom_draft(), None);
+        assert!(matches!(pdf.zoom(), Zoom::Scale(_)));
+        assert!(ui.find(selector::id(ZOOM_INPUT_ID)).is_none());
+    }
+
+    #[test]
+    fn clicking_elsewhere_drops_the_draft_but_clicking_the_field_keeps_it() {
+        let mut ui = editing(FakeEngine::default());
+        let _ = ui.typewrite("4");
+        let _ = ui.click(selector::id(ZOOM_INPUT_ID));
+        assert!(ui.sent.contains(&Message::ZoomFocused(true)));
+        assert_eq!(draft(&ui).as_deref(), Some("4"));
+
+        let _ = ui.click(selector::id(PDF_SCROLL_ID));
+        assert!(ui.sent.contains(&Message::ZoomFocused(false)));
+        let pdf = ui.app.pdf().unwrap();
+        assert_eq!(pdf.zoom_draft(), None);
+        assert_eq!(pdf.zoom(), Zoom::FitWidth);
+        let label = pdf.zoom_label();
+        assert!(ui.find(label.as_str()).is_some());
+    }
+
+    #[test]
+    fn the_zoom_buttons_replace_the_draft() {
+        for button in [ZOOM_IN, ZOOM_OUT, FIT_WIDTH] {
+            let mut app = pdf_app(FakeEngine::default());
+            // Off fit width, so that every button changes the zoom.
+            let _ = send(&mut app, Message::ZoomIn);
+            let mut ui = Harness::new(app);
+            let before = ui.app.pdf().unwrap().zoom();
+            let label = ui.app.pdf().unwrap().zoom_label();
+            let _ = ui.click(label.as_str());
+            let _ = ui.typewrite("4");
+            let _ = ui.click(button);
+            let pdf = ui.app.pdf().unwrap();
+            assert_eq!(pdf.zoom_draft(), None, "{button}");
+            assert_ne!(pdf.zoom(), before, "{button}");
+            let label = pdf.zoom_label();
+            assert!(ui.find(label.as_str()).is_some(), "{button}");
+        }
+    }
+
+    #[test]
+    fn the_zoom_field_keeps_the_toolbar_still() {
+        let mut ui = Harness::new(pdf_app(FakeEngine::default()));
+        let label = ui.app.pdf().unwrap().zoom_label();
+        let before = ui.find(ZOOM_IN).unwrap().bounds();
+        let _ = ui.click(label.as_str());
+        let after = ui.find(ZOOM_IN).unwrap().bounds();
+        assert!((before.x - after.x).abs() < 0.5, "{before:?} {after:?}");
+        assert!((before.y - after.y).abs() < 0.5, "{before:?} {after:?}");
+
+        // The widest percentage fits on one line in the same space.
+        let line = ui.find("Page 1 of 3").unwrap().bounds().height;
+        for _ in 0..20 {
+            ui.send(Message::ZoomIn);
+        }
+        let widest = ui.find("500%").expect("500%").bounds();
+        assert!((widest.height - line).abs() < 0.5, "{widest:?}");
+        assert!(widest.width < ZOOM_FIELD_WIDTH, "{widest:?}");
+        assert!((ui.find(ZOOM_IN).unwrap().bounds().x - before.x).abs() < 0.5);
     }
 
     #[test]
@@ -449,5 +763,37 @@ mod tests {
             .filter(|p| p[0] > 200 && p[1] < 60 && p[2] < 60)
             .count();
         assert!(red > 100_000, "only {red} red pixels");
+    }
+
+    #[test]
+    fn snapshot_of_the_zoom_field() {
+        let (mut app, _, _) = app_with_engine(
+            &Options {
+                fullscreen: false,
+                file: Some(fixture("three-pages.pdf")),
+            },
+            real_engine(),
+        );
+        let messages: Vec<Message> = {
+            let mut ui = simulator(app.view());
+            let _ = ui.snapshot(&Theme::Light).unwrap();
+            ui.into_messages().collect()
+        };
+        for message in messages {
+            let _ = send(&mut app, message);
+        }
+        let _ = send(&mut app, Message::EditZoom);
+        let _ = send(&mut app, Message::ZoomInput("150".into()));
+
+        let (dir, _temp) = snapshot_dir();
+        let _ = std::fs::remove_file(dir.join("zoom-field-tiny-skia.png"));
+        let mut ui = simulator(app.view());
+        // Focus the field and put the cursor after the typed value.
+        let _ = ui.click(selector::id(ZOOM_INPUT_ID)).unwrap();
+        let _ = ui.tap_key(Named::End);
+        assert!(ui.find("150").is_ok());
+        let snapshot = ui.snapshot(&Theme::Light).unwrap();
+        assert!(snapshot.matches_image(dir.join("zoom-field.png")).unwrap());
+        assert!(dir.join("zoom-field-tiny-skia.png").exists());
     }
 }
