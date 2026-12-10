@@ -123,6 +123,7 @@ Options:
 Keys (Cmd instead of Ctrl on macOS):
   Ctrl+N, Ctrl+O        New Markdown document, open a file
   Ctrl+S, Ctrl+Shift+S  Save, save as
+  Ctrl+W                Close the document (the window stays open)
   Ctrl+E                Cycle view: split, editor, preview
   PageUp, PageDown      Previous, next PDF page
   Home, End             First, last PDF page
@@ -281,6 +282,7 @@ mod tests {
         assert!(help.contains("--fullscreen"));
         assert!(help.contains("F11"));
         assert!(help.contains("Ctrl+Shift+S"));
+        assert!(help.contains("Ctrl+W                Close the document"));
         assert_eq!(version(), format!("mahku {}", env!("CARGO_PKG_VERSION")));
     }
 }

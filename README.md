@@ -64,6 +64,10 @@ Everywhere:
   prompt. If several files are dropped at once, the first one opens and the rest are
   ignored (one document per window). See [Known limitations](#known-limitations) for
   Wayland.
+- Close the document with Ctrl+W or the Close button: the window stays open and shows
+  "No document is currently loaded" with New and Open buttons. A document with unsaved
+  changes asks first (save, discard or cancel). A closed document is not restored at the
+  next start.
 - Hot exit: closing the window never loses unsaved work and does not ask.
 - Windowed or fullscreen (F11).
 - File errors (missing file, permission denied, invalid UTF-8) show in an error bar.
@@ -169,6 +173,7 @@ On macOS, use Cmd instead of Ctrl.
 | Ctrl+O | Open a file |
 | Ctrl+S | Save |
 | Ctrl+Shift+S | Save As |
+| Ctrl+W | Close the document (the window stays open) |
 | Ctrl+E | Cycle the view: split, editor only, preview only |
 | Page Down / Page Up | Next / previous PDF page |
 | Home / End | First / last PDF page |
@@ -185,6 +190,7 @@ releases focus) and act on the window otherwise. Holding a key down does not rep
 shortcut.
 
 Closing the window keeps unsaved work for the next start (see [Hot exit](#hot-exit)).
+Ctrl+W closes only the document, and asks first if it has unsaved changes.
 
 ## PDF support
 
@@ -230,15 +236,17 @@ view mode and cursor where you left them.
 - **When it is written.** About a second after you stop typing (at the latest every 5
   seconds while you keep typing), and when you close the window. A crash or `kill -9`
   loses at most the last couple of seconds. Text is kept byte for byte, like a save.
-- **When it is removed.** Saving the document, discarding it from the New/Open prompt,
-  or undoing every change removes the kept copy. An empty new document keeps nothing.
+- **When it is removed.** Saving the document, discarding it from the New/Open/Close
+  prompt, closing it (Ctrl+W), or undoing every change removes the kept copy. An empty
+  new document keeps nothing. After closing the document, the next start is empty.
 - **Edited files.** If the file changed on disk after your edits were kept, a bar says
   so: keep your unsaved edits, or load the version on disk. If the file was deleted,
   your edits are shown and saving creates it again.
 - **A file on the command line.** `mahku notes.md` restores the kept edits if they
   belong to `notes.md`. If the kept document is another one, it stays kept and a bar
   offers to restore or discard it. Until you choose, closing asks to save the open
-  document, so neither is lost.
+  document, so neither is lost. Closing the open document with Ctrl+W leaves the kept
+  one alone: its bar stays on the empty screen.
 - **Two windows.** The first running instance owns the kept document. A second instance
   says so in a note and does not touch it; closing that window asks to save as before.
 - **Damaged data.** Data that cannot be read is moved aside (renamed with a

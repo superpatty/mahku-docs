@@ -18,10 +18,14 @@ First version. Nothing has been published yet.
   lists; syntax-highlighted fenced code blocks; links open in the system browser.
 - New, Open (native file dialog, XDG portal on Linux), Save and Save As. Files are saved
   byte for byte (line endings, BOM, final newline kept). An unsaved-changes prompt guards
-  New and Open.
+  New, Open and Close.
 - Read-only PDF viewer rendered with PDFium, loaded at runtime: continuous scrolling,
   page navigation (Page Up/Down, Home/End, arrow keys), zoom from 25% to 500% and fit
   width, background rendering at the screen's scale factor with a bounded page cache.
+- Close the document (Ctrl+W, Close button) without closing the window. The empty
+  screen says "No document is currently loaded" and has New and Open buttons. Unsaved
+  changes are asked about first; a closed document is not restored at the next start,
+  and a closed PDF is released by PDFium.
 - Hot exit: closing the window keeps unsaved work, without asking, and the next start
   restores it. Handles files changed on disk, a second running instance, and damaged
   state.

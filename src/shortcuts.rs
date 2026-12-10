@@ -5,8 +5,8 @@
 //! - Esc leaves fullscreen, but only when no widget handled it, so a focused
 //!   widget can use Esc for its own purposes first. When the unsaved-changes
 //!   prompt is showing, Esc cancels it instead (see `App::update`).
-//! - Ctrl (Cmd on macOS) + N / O / S / Shift+S / E: new, open, save, save as,
-//!   cycle the view mode. Ctrl + `=` (or `+`) / `-` / `0`: zoom the PDF in,
+//! - Ctrl (Cmd on macOS) + N / O / S / Shift+S / W / E: new, open, save,
+//!   save as, close the document, cycle the view mode. Ctrl + `=` (or `+`) / `-` / `0`: zoom the PDF in,
 //!   out, or to fit the width. These work while the editor has focus: the
 //!   editor's key binding ([`editor_binding`]) leaves them alone.
 //! - PageDown / PageUp / Home / End: next, previous, first and last PDF page,
@@ -109,6 +109,7 @@ pub fn command(key: &Key, physical_key: Physical, modifiers: Modifiers) -> Optio
         ('o', false) => Some(Message::Open),
         ('s', false) => Some(Message::Save),
         ('s', true) => Some(Message::SaveAs),
+        ('w', false) => Some(Message::CloseDocument),
         ('e', false) => Some(Message::CycleViewMode),
         ('=' | '+', _) => Some(Message::ZoomIn),
         ('-', false) => Some(Message::ZoomOut),
@@ -205,6 +206,8 @@ mod tests {
             ("s", Modifiers::COMMAND, Message::Save),
             ("s", Modifiers::COMMAND | Modifiers::SHIFT, Message::SaveAs),
             ("S", Modifiers::COMMAND | Modifiers::SHIFT, Message::SaveAs),
+            ("w", Modifiers::COMMAND, Message::CloseDocument),
+            ("W", Modifiers::COMMAND, Message::CloseDocument),
             ("e", Modifiers::COMMAND, Message::CycleViewMode),
             ("=", Modifiers::COMMAND, Message::ZoomIn),
             ("+", Modifiers::COMMAND | Modifiers::SHIFT, Message::ZoomIn),
@@ -231,6 +234,8 @@ mod tests {
             ("s", Modifiers::SHIFT),
             ("s", Modifiers::COMMAND | Modifiers::ALT),
             ("n", Modifiers::COMMAND | Modifiers::SHIFT),
+            ("w", Modifiers::empty()),
+            ("w", Modifiers::COMMAND | Modifiers::SHIFT),
             ("q", Modifiers::COMMAND),
             ("-", Modifiers::COMMAND | Modifiers::SHIFT),
             ("0", Modifiers::COMMAND | Modifiers::SHIFT),
@@ -357,6 +362,7 @@ mod tests {
             ("s", Modifiers::COMMAND | Modifiers::SHIFT),
             ("o", Modifiers::COMMAND),
             ("n", Modifiers::COMMAND),
+            ("w", Modifiers::COMMAND),
             ("e", Modifiers::COMMAND),
             ("=", Modifiers::COMMAND),
             ("-", Modifiers::COMMAND),

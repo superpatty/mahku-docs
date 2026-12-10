@@ -10,8 +10,8 @@
 //!
 //! # Unsaved changes
 //!
-//! New, Open, restoring a parked document and (when hot exit is off) closing
-//! the window are [`PendingAction`]s. When the open Markdown document is
+//! New, Open, Close, restoring a parked document and (when hot exit is off)
+//! closing the window are [`PendingAction`]s. When the open Markdown document is
 //! dirty, the action is held and the view shows a prompt with three choices:
 //! save first, discard the changes, or cancel. Saving continues with the held
 //! action only once the save succeeded.
@@ -26,8 +26,17 @@
 //! Writes run as tasks, one at a time, so `update` stays free of I/O and an
 //! older write never lands after a newer one.
 //!
-//! New and Open still ask before replacing a dirty document (this is a
-//! single-document app); discarding removes the stored buffer.
+//! New, Open and Close still ask before replacing or closing a dirty
+//! document (this is a single-document app); discarding removes the stored
+//! buffer.
+//!
+//! Closing the document (Ctrl+W, the Close button) is not closing the
+//! window: it returns to the empty screen and the session is written right
+//! away with no document in it, so the next start shows the empty screen
+//! too. Writes snapshot the state when they start and run one at a time, so
+//! a write that was in flight when the document closed is followed by one
+//! that removes it again. A parked document is not the open one: closing
+//! leaves it on disk, and its bar stays on the empty screen.
 //!
 //! Startup: with no file on the command line, the stored document is
 //! restored. With a Markdown file whose stored edits exist, they are
@@ -48,8 +57,8 @@
 //! resizing, navigation, zoom, a finished render) asks the [`PdfDoc`] which
 //! pages it still needs and starts one render task per page. Results carry
 //! the document's [`DocId`] and render generation; anything for another
-//! document or an older zoom is dropped. Replacing a PDF closes it in the
-//! engine.
+//! document or an older zoom is dropped. Replacing or closing a PDF closes
+//! it in the engine.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -90,6 +99,9 @@ pub enum Message {
     Save,
     /// Save the Markdown document under a new path (Ctrl+Shift+S).
     SaveAs,
+    /// Close the open document and show the empty screen (Ctrl+W). Not the
+    /// same as closing the window.
+    CloseDocument,
     /// The user closed the window.
     CloseRequested,
     /// Files are being dragged over the window, or the drag left it: the
@@ -258,6 +270,8 @@ pub enum PendingAction {
     Open,
     /// Open this file (dropped on the window).
     OpenFile(PathBuf),
+    /// Close the open document and show the empty screen.
+    Close,
     /// Quit the application.
     Quit,
     /// Restore the parked document from the last session.
@@ -271,6 +285,7 @@ impl PendingAction {
         match self {
             Self::New => "starting a new document",
             Self::Open | Self::OpenFile(_) => "opening another file",
+            Self::Close => "closing it",
             Self::Quit => "closing",
             Self::Restore => "restoring the document from your last session",
         }
@@ -280,7 +295,7 @@ impl PendingAction {
 /// What the window shows.
 #[derive(Debug, Default)]
 pub enum Screen {
-    /// No document: a welcome screen.
+    /// No document: says so and offers New and Open.
     #[default]
     Empty,
     /// A Markdown document in the editor.
@@ -594,6 +609,7 @@ impl App {
 
             Message::New => self.guard(PendingAction::New),
             Message::Open => self.guard(PendingAction::Open),
+            Message::CloseDocument => self.close_document(),
             Message::CloseRequested => self.close_requested(),
             message @ (Message::FilesDragged | Message::FileDropped(_)) => self.file_drop(message),
             Message::Save => self.save(false),
@@ -878,6 +894,16 @@ impl App {
         }
     }
 
+    /// Ctrl+W or the Close button: close the open document, asking first if
+    /// it has unsaved changes. Nothing to close on the empty screen.
+    fn close_document(&mut self) -> Task<Message> {
+        if matches!(self.screen, Screen::Empty) {
+            Task::none()
+        } else {
+            self.guard(PendingAction::Close)
+        }
+    }
+
     /// The user closed the window: keep the document (hot exit) or ask.
     fn close_requested(&mut self) -> Task<Message> {
         if self.hot_exit.keeps_on_close() {
@@ -1092,6 +1118,13 @@ impl App {
                 Task::perform(self.platform.pick_file_to_open(), Message::OpenPathPicked)
             }
             PendingAction::OpenFile(path) => self.open_path(path),
+            PendingAction::Close => {
+                // Closes a PDF in the engine and writes the session without
+                // the document (unless another document is parked).
+                self.set_screen(Screen::Empty);
+                self.error = None;
+                Task::none()
+            }
             PendingAction::Quit => self.quit(),
             PendingAction::Restore => match self.hot_exit.parked.clone() {
                 Some(doc) => Task::perform(async move { Restorable::check(doc) }, |stored| {
@@ -1805,6 +1838,7 @@ mod tests {
             (Message::New, PendingAction::New),
             (Message::Open, PendingAction::Open),
             (Message::CloseRequested, PendingAction::Quit),
+            (Message::CloseDocument, PendingAction::Close),
         ] {
             let (mut app, platform, _dir, _) = opened("text");
             type_text(&mut app, "!");
@@ -1924,6 +1958,149 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), "!text");
         assert_eq!(app.markdown().unwrap().path(), Some(next.as_path()));
         assert!(app.pending().is_none());
+    }
+
+    #[test]
+    fn closing_returns_each_document_screen_to_the_empty_screen() {
+        // Markdown.
+        let (mut app, platform, _dir, _) = opened("clean");
+        assert!(
+            !send(&mut app, Message::CloseDocument),
+            "closing is not quitting"
+        );
+        assert!(matches!(app.screen(), Screen::Empty));
+        assert!(app.pending().is_none(), "a clean document closes at once");
+        assert_eq!(app.title(), "Mahku Docs");
+        assert_eq!(platform.requests(), vec![]);
+
+        // PDF: released in the engine.
+        let (mut app, engine) = pdf_app();
+        let id = app.pdf().unwrap().id();
+        assert!(!send(&mut app, Message::CloseDocument));
+        assert!(matches!(app.screen(), Screen::Empty));
+        assert_eq!(engine.closed(), vec![id]);
+
+        // Unsupported file.
+        let (mut app, _) = app_with(&options(false, Some(Path::new("photo.png"))));
+        assert!(!send(&mut app, Message::CloseDocument));
+        assert!(matches!(app.screen(), Screen::Empty));
+
+        // From the empty screen, New and Open work as before.
+        let _ = send(&mut app, Message::New);
+        assert_eq!(app.title(), "Untitled - Mahku Docs");
+        let _ = send(&mut app, Message::CloseDocument);
+        let _ = send(&mut app, Message::OpenPathPicked(Some("next.pdf".into())));
+        assert!(app.pdf().is_some());
+    }
+
+    #[test]
+    fn closing_on_the_empty_screen_does_nothing() {
+        let (mut app, platform) = app_with(&Options::default());
+        let run = drive(app.update(Message::CloseDocument), None);
+        assert_eq!(run, TaskRun::default());
+        assert!(matches!(app.screen(), Screen::Empty));
+        assert!(app.pending().is_none());
+        assert_eq!(platform.requests(), vec![]);
+    }
+
+    #[test]
+    fn closing_clears_the_error() {
+        let (mut app, platform, dir, _) = opened("keep me");
+        platform.answer_open(Some(&dir.path().join("gone.md")));
+        let _ = send(&mut app, Message::Open);
+        assert!(app.error().is_some());
+        let _ = send(&mut app, Message::CloseDocument);
+        assert!(app.error().is_none());
+        assert!(matches!(app.screen(), Screen::Empty));
+    }
+
+    #[test]
+    fn closing_unsaved_changes_asks_first() {
+        let (mut app, platform, _dir, path) = opened("text");
+        type_text(&mut app, "!");
+
+        // Cancel keeps the document and its edits.
+        assert!(!send(&mut app, Message::CloseDocument));
+        assert_eq!(app.pending(), Some(&PendingAction::Close));
+        assert_eq!(
+            view::prompt_text(&app, app.pending().unwrap()),
+            "Save changes to doc.md before closing it?"
+        );
+        let _ = send(&mut app, Message::CancelPending);
+        assert!(app.pending().is_none());
+        assert_eq!(app.markdown().unwrap().text(), "!text");
+        assert!(app.is_dirty());
+
+        // Esc cancels too.
+        let _ = send(&mut app, Message::CloseDocument);
+        let _ = send(&mut app, Message::ExitFullscreen);
+        assert!(app.pending().is_none());
+        assert_eq!(app.markdown().unwrap().text(), "!text");
+
+        // Discard closes without saving.
+        let _ = send(&mut app, Message::CloseDocument);
+        assert!(!send(&mut app, Message::DiscardAndContinue));
+        assert!(matches!(app.screen(), Screen::Empty));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "text", "nothing saved");
+        assert_eq!(platform.requests(), vec![]);
+
+        // Save writes first, then closes.
+        let (mut app, _, _dir, path) = opened("text");
+        type_text(&mut app, "!");
+        let _ = send(&mut app, Message::CloseDocument);
+        assert!(!send(&mut app, Message::SaveAndContinue));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "!text");
+        assert!(matches!(app.screen(), Screen::Empty));
+        assert!(app.pending().is_none());
+    }
+
+    #[test]
+    fn closing_an_untitled_draft_keeps_it_if_the_save_dialog_is_cancelled() {
+        let (mut app, platform) = app_with(&Options::default());
+        let _ = send(&mut app, Message::New);
+        type_text(&mut app, "draft");
+        let _ = send(&mut app, Message::CloseDocument);
+        let _ = send(&mut app, Message::SaveAndContinue);
+        assert_eq!(platform.requests().len(), 1, "asked for a path");
+        assert_eq!(app.markdown().unwrap().text(), "draft");
+        assert!(app.pending().is_none());
+
+        // With a path, it saves and closes.
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("draft.md");
+        platform.answer_save(Some(&target));
+        let _ = send(&mut app, Message::CloseDocument);
+        let _ = send(&mut app, Message::SaveAndContinue);
+        assert_eq!(fs::read_to_string(&target).unwrap(), "draft");
+        assert!(matches!(app.screen(), Screen::Empty));
+    }
+
+    #[test]
+    fn stale_pdf_results_after_closing_are_ignored() {
+        let (mut app, engine) = pdf_app();
+        let old = app.pdf().unwrap().id();
+        let generation = app.pdf().unwrap().generation();
+        let _ = send(&mut app, Message::CloseDocument);
+        assert_eq!(engine.closed(), vec![old]);
+
+        // Opened after closing: released again, the screen stays empty.
+        let pages = vec![PageSize::new(100.0, 100.0)];
+        let run = drive(app.update(Message::PdfOpened(old, Ok(pages))), None);
+        assert_eq!(run, TaskRun::default());
+        assert_eq!(engine.closed(), vec![old, old]);
+        let image = PageImage::from_rgba(RgbaPage {
+            width: 1,
+            height: 1,
+            pixels: vec![0; 4],
+        });
+        let message = Message::PdfPageRendered {
+            doc: old,
+            page: 0,
+            generation,
+            result: Ok(image),
+        };
+        assert_eq!(drive(app.update(message), None), TaskRun::default());
+        assert!(matches!(app.screen(), Screen::Empty));
     }
 
     #[test]
@@ -2101,6 +2278,7 @@ mod tests {
         assert_eq!(PendingAction::New.description(), "starting a new document");
         assert_eq!(PendingAction::Open.description(), "opening another file");
         assert_eq!(PendingAction::Quit.description(), "closing");
+        assert_eq!(PendingAction::Close.description(), "closing it");
         assert_eq!(
             PendingAction::Restore.description(),
             "restoring the document from your last session"
@@ -2449,6 +2627,170 @@ mod tests {
             }
             assert!(exited);
             assert_eq!(stored_text(state.path()), "first!");
+        }
+
+        #[test]
+        fn a_closed_document_is_not_restored() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "draft");
+            pause(&mut app);
+            assert_eq!(stored_text(state.path()), "draft");
+
+            // Cancel keeps the kept copy too.
+            let _ = send(&mut app, Message::CloseDocument);
+            let _ = send(&mut app, Message::CancelPending);
+            assert_eq!(stored_text(state.path()), "draft");
+
+            // Discard closes and removes the kept copy right away.
+            let _ = send(&mut app, Message::CloseDocument);
+            let _ = send(&mut app, Message::DiscardAndContinue);
+            assert!(matches!(app.screen(), Screen::Empty));
+            assert!(!session_file(state.path()).exists());
+            assert!(app.keeps_unsaved_work());
+
+            // Closing the window still exits; the next start is empty.
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            let app = start(state.path());
+            assert!(matches!(app.screen(), Screen::Empty));
+            assert!(app.parked().is_none());
+        }
+
+        #[test]
+        fn a_restored_document_that_is_closed_stays_closed() {
+            let (state, docs) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+            let path = write_file(docs.path(), "doc.md", "base");
+            let (mut app, _) = start_with(state.path(), &path);
+            type_text(&mut app, "mine ");
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+
+            // Restored with its edits; saved from the close prompt.
+            let mut app = start(state.path());
+            assert_eq!(app.markdown().unwrap().text(), "mine base");
+            let _ = send(&mut app, Message::CloseDocument);
+            let _ = send(&mut app, Message::SaveAndContinue);
+            assert!(matches!(app.screen(), Screen::Empty));
+            assert_eq!(fs::read_to_string(&path).unwrap(), "mine base");
+            assert!(!session_file(state.path()).exists());
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            assert!(matches!(start(state.path()).screen(), Screen::Empty));
+
+            // A clean file or a PDF that is closed is not reopened either.
+            for file in [path.as_path(), Path::new("paper.pdf")] {
+                let (mut app, _) = start_with(state.path(), file);
+                assert!(!matches!(app.screen(), Screen::Empty));
+                let _ = send(&mut app, Message::CloseDocument);
+                assert!(send(&mut app, Message::CloseRequested));
+                drop(app);
+                assert!(matches!(start(state.path()).screen(), Screen::Empty));
+            }
+        }
+
+        #[test]
+        fn closing_during_the_write_debounce_writes_nothing_late() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "draft");
+            // Typed, the debounce has not run out: nothing written yet.
+            let _ = send(&mut app, Message::CloseDocument);
+            let _ = send(&mut app, Message::DiscardAndContinue);
+            pause(&mut app);
+            assert!(!session_file(state.path()).exists());
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            assert!(matches!(start(state.path()).screen(), Screen::Empty));
+        }
+
+        #[test]
+        fn a_write_in_flight_when_closing_cannot_bring_the_document_back() {
+            let state = tempfile::tempdir().unwrap();
+            let mut app = start(state.path());
+            let _ = send(&mut app, Message::New);
+            type_text(&mut app, "draft");
+
+            // The debounce runs out: a write of "draft" starts but has not run.
+            for _ in 1..IDLE_TICKS {
+                let _ = send(&mut app, Message::SessionTick);
+            }
+            let late_write = app.update(Message::SessionTick);
+            assert_eq!(late_write.units(), 1);
+
+            // Close and discard while it is in flight: no second write yet,
+            // and closing the window waits for both.
+            let _ = send(&mut app, Message::CloseDocument);
+            let run = drive(app.update(Message::DiscardAndContinue), None);
+            assert_eq!(run, TaskRun::default());
+            assert!(matches!(app.screen(), Screen::Empty));
+            let run = drive(app.update(Message::CloseRequested), None);
+            assert!(!run.exited);
+
+            // The late write lands, then the empty session replaces it, then
+            // the app exits.
+            let run = drive(late_write, None);
+            assert!(session_file(state.path()).exists(), "the late write landed");
+            let mut exited = false;
+            for message in run.messages {
+                exited |= send(&mut app, message);
+            }
+            assert!(exited);
+            assert!(!session_file(state.path()).exists());
+            drop(app);
+            assert!(matches!(start(state.path()).screen(), Screen::Empty));
+        }
+
+        #[test]
+        fn closing_the_open_document_keeps_the_parked_one() {
+            let state = state_with_untitled();
+            let docs = tempfile::tempdir().unwrap();
+            let other = write_file(docs.path(), "other.md", "other");
+            let before = fs::read(session_file(state.path())).unwrap();
+
+            // A dirty open document: discarded from the close prompt.
+            let (mut app, _) = start_with(state.path(), &other);
+            type_text(&mut app, "edit ");
+            let _ = send(&mut app, Message::CloseDocument);
+            assert_eq!(app.pending(), Some(&PendingAction::Close));
+            let _ = send(&mut app, Message::DiscardAndContinue);
+            assert!(matches!(app.screen(), Screen::Empty));
+            assert_eq!(fs::read_to_string(&other).unwrap(), "other");
+
+            // The parked document is untouched and its bar stays.
+            assert_eq!(app.parked().unwrap().text, "parked text");
+            pause(&mut app);
+            assert_eq!(fs::read(session_file(state.path())).unwrap(), before);
+
+            // Closing the window leaves it for the next start.
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            assert_eq!(fs::read(session_file(state.path())).unwrap(), before);
+            let app = start(state.path());
+            assert_eq!(app.markdown().unwrap().text(), "parked text");
+            drop(app);
+
+            // From the empty screen it can still be restored...
+            let (mut app, _) = start_with(state.path(), &other);
+            let _ = send(&mut app, Message::CloseDocument);
+            let _ = send(&mut app, Message::RestoreParked);
+            assert!(app.pending().is_none(), "nothing to save first");
+            assert_eq!(app.markdown().unwrap().text(), "parked text");
+            assert!(app.parked().is_none());
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+
+            // ...or discarded, which leaves nothing to restore.
+            let (mut app, _) = start_with(state.path(), &other);
+            assert!(app.parked().is_some());
+            let _ = send(&mut app, Message::CloseDocument);
+            let _ = send(&mut app, Message::DiscardParked);
+            assert!(!session_file(state.path()).exists());
+            assert!(send(&mut app, Message::CloseRequested));
+            drop(app);
+            assert!(matches!(start(state.path()).screen(), Screen::Empty));
         }
 
         #[test]

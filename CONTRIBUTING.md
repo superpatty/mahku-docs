@@ -32,7 +32,7 @@ else lives in the library so it can be tested without a display.
 | `src/lib.rs` | `application()`: wires state, update, view and subscription into an iced app; window settings |
 | `src/cli.rs` | Command-line parsing, `--help` and `--version` text |
 | `src/app.rs` | `App` state, `Message`, `update`, `view`, `subscription` |
-| `src/view.rs` | Rendering: toolbar, prompts, welcome screen, editor/preview split, placeholders |
+| `src/view.rs` | Rendering: toolbar, prompts, empty screen, editor/preview split, placeholders |
 | `src/document.rs` | Document paths and their kind (Markdown, PDF, unsupported) |
 | `src/markdown_doc.rs` | An open Markdown document: editor buffer, saved baseline, dirty state, preview |
 | `src/preview.rs` | Markdown preview parsing and settings; where clicked links go |
@@ -91,9 +91,9 @@ process, because PDFium can only be loaded once per process.
   would hide the lost coverage and let PDF rendering break unnoticed. CI runs the script
   on Linux, macOS and Windows before the tests.
 - `MAHKU_SNAPSHOT_DIR=dir cargo test snapshot_of` writes headless snapshots of the
-  Markdown split view and the PDF screen to `dir/markdown-tiny-skia.png` and
-  `dir/pdf-tiny-skia.png`, for a visual check. They are the README screenshots in
-  `docs/screenshots/`.
+  Markdown split view, the PDF screen and the empty screen to
+  `dir/markdown-tiny-skia.png`, `dir/pdf-tiny-skia.png` and `dir/empty-tiny-skia.png`,
+  for a visual check. The first two are the README screenshots in `docs/screenshots/`.
 
 ## Packaging files
 

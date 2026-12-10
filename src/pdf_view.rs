@@ -239,6 +239,7 @@ mod tests {
         for expected in [
             "New",
             "Open",
+            crate::view::CLOSE,
             "paper.pdf",
             PREVIOUS_PAGE,
             "Page 1 of 3",
@@ -263,6 +264,7 @@ mod tests {
             (ZOOM_IN, Message::ZoomIn),
             (FIT_WIDTH, Message::ZoomFitWidth),
             ("Open", Message::Open),
+            (crate::view::CLOSE, Message::CloseDocument),
             ("New", Message::New),
         ] {
             assert_eq!(click(&app, label), vec![message], "{label}");

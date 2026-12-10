@@ -1,12 +1,12 @@
 //! Rendering of the application state.
 //!
-//! Every screen has a toolbar (file commands; for Markdown also Save, the
+//! Every screen has a toolbar (file commands, Close; for Markdown also Save, the
 //! document status and view-mode buttons; for PDF the page and zoom
 //! controls), then the bars that apply: the unsaved-changes prompt, the
 //! hot-exit bars (a restored file changed on disk; a document from the last
 //! session is parked), a notice and the error message. Then the body:
 //!
-//! - no document: a welcome screen explaining how to open one;
+//! - no document: says so, with New and Open buttons and how to open a file;
 //! - Markdown: editor and live preview, side by side with a draggable divider
 //!   (a `pane_grid`), or either one alone;
 //! - PDF: the page viewer ([`pdf_view`](crate::pdf_view)), or a loading or
@@ -25,6 +25,18 @@ use crate::markdown_doc::MarkdownDoc;
 use crate::session::{Conflict, StoredDoc};
 use crate::{pdf_view, preview, shortcuts};
 
+/// The headline of the empty screen, shown when no document is open.
+pub const NO_DOCUMENT: &str = "No document is currently loaded";
+
+/// Label of the buttons that start a new document.
+pub const NEW: &str = "New";
+
+/// Label of the buttons that open a file.
+pub const OPEN: &str = "Open";
+
+/// Label of the toolbar button that closes the open document.
+pub const CLOSE: &str = "Close";
+
 /// Text shown in the empty state to explain how to open a file.
 pub const OPEN_HINT: &str =
     "Press Ctrl+N for a new Markdown document or Ctrl+O to open a file, or from the command line:";
@@ -32,7 +44,7 @@ pub const OPEN_HINT: &str =
 /// Example command shown under [`OPEN_HINT`].
 pub const OPEN_EXAMPLE: &str = "mahku path/to/notes.md";
 
-/// Keyboard help shown on the welcome and placeholder screens.
+/// Keyboard help shown on the empty and placeholder screens.
 pub const KEYS_HINT: &str = "F11 toggles fullscreen. Esc leaves fullscreen.";
 
 /// Shown under a file of an unsupported type.
@@ -152,9 +164,11 @@ pub fn parked_text(parked: &StoredDoc) -> String {
 }
 
 fn toolbar(app: &App) -> Element<'_, Message> {
+    let has_document = !matches!(app.screen(), Screen::Empty);
     let bar = row![
-        button("New").on_press(Message::New),
-        button("Open").on_press(Message::Open),
+        button(NEW).on_press(Message::New),
+        button(OPEN).on_press(Message::Open),
+        button(CLOSE).on_press_maybe(has_document.then_some(Message::CloseDocument)),
     ]
     .spacing(6)
     .align_y(Center);
@@ -345,8 +359,19 @@ fn preview_pane(doc: &MarkdownDoc) -> Element<'_, Message> {
 
 fn empty_state<'a>() -> Column<'a, Message> {
     column![
-        text(crate::APP_NAME).size(36),
-        text(OPEN_HINT),
+        text(crate::APP_NAME).size(14).style(text::secondary),
+        text(NO_DOCUMENT).size(28),
+        row![
+            button(text(NEW).size(18))
+                .padding([8, 20])
+                .on_press(Message::New),
+            button(text(OPEN).size(18))
+                .padding([8, 20])
+                .on_press(Message::Open),
+        ]
+        .spacing(12),
+        space().height(4),
+        text(OPEN_HINT).style(text::secondary),
         text(OPEN_EXAMPLE).font(Font::MONOSPACE),
     ]
     .spacing(12)
@@ -407,12 +432,14 @@ mod tests {
         let mut ui = simulator(app.view());
 
         for expected in [
+            NO_DOCUMENT,
             "Mahku Docs",
             OPEN_HINT,
             OPEN_EXAMPLE,
             KEYS_HINT,
-            "New",
-            "Open",
+            NEW,
+            OPEN,
+            CLOSE,
             "Save",
             "Save As",
         ] {
@@ -428,9 +455,48 @@ mod tests {
         let app = app(None);
         assert_eq!(click(&app, "New"), vec![Message::New]);
         assert_eq!(click(&app, "Open"), vec![Message::Open]);
-        // Nothing to save on the welcome screen.
+        // Nothing to save or close on the empty screen.
         assert_eq!(click(&app, "Save"), vec![]);
         assert_eq!(click(&app, "Save As"), vec![]);
+        assert_eq!(click(&app, CLOSE), vec![]);
+    }
+
+    #[test]
+    fn the_empty_screen_has_its_own_new_and_open_buttons() {
+        assert_eq!(NO_DOCUMENT, "No document is currently loaded");
+        // The body alone, without the toolbar's buttons of the same name.
+        for (label, message) in [(NEW, Message::New), (OPEN, Message::Open)] {
+            let mut ui = simulator(empty_state());
+            assert!(ui.find(NO_DOCUMENT).is_ok());
+            let _ = ui.click(label).unwrap_or_else(|_| panic!("no {label:?}"));
+            assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![message]);
+        }
+    }
+
+    #[test]
+    fn close_button_on_every_document_screen() {
+        let (markdown, _dir) = markdown_app("text");
+        for app in [markdown, app(Some("photo.png"))] {
+            let mut ui = simulator(app.view());
+            assert!(ui.find(NO_DOCUMENT).is_err());
+            drop(ui);
+            assert_eq!(click(&app, CLOSE), vec![Message::CloseDocument]);
+        }
+    }
+
+    #[test]
+    fn closing_from_the_button_shows_the_empty_screen() {
+        let (mut app, _dir) = markdown_app("text");
+        for message in click(&app, CLOSE) {
+            let _ = send(&mut app, message);
+        }
+        let mut ui = simulator(app.view());
+        assert!(ui.find(NO_DOCUMENT).is_ok());
+        assert!(ui.find("notes.md").is_err());
+        drop(ui);
+        for message in click(&app, OPEN) {
+            assert_eq!(message, Message::Open);
+        }
     }
 
     #[test]
@@ -501,6 +567,48 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_w_typed_in_the_editor_inserts_nothing_and_closes() {
+        use iced::keyboard::{self, Key, Modifiers};
+
+        let (mut app, _dir) = markdown_app("text");
+        let ctrl_w = iced::Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Character("w".into()),
+            modified_key: Key::Character("w".into()),
+            physical_key: keyboard::key::Physical::Code(keyboard::key::Code::KeyW),
+            location: keyboard::Location::Standard,
+            modifiers: Modifiers::COMMAND,
+            text: Some("w".into()),
+            repeat: false,
+        });
+        let messages: Vec<Message> = {
+            let mut ui = simulator(app.view());
+            let _ = ui.click(selector::id(EDITOR_ID)).expect("editor");
+            let _ = ui.simulate([ctrl_w.clone()]);
+            ui.into_messages().collect()
+        };
+        let edits: Vec<&Message> = messages
+            .iter()
+            .filter(|m| matches!(m, Message::Edit(text_editor::Action::Edit(_))))
+            .collect();
+        assert!(edits.is_empty(), "{edits:?}");
+        for message in messages {
+            let _ = send(&mut app, message);
+        }
+        assert_eq!(app.markdown().unwrap().text(), "text");
+        assert!(!app.is_dirty());
+
+        // The editor captured the key; the shortcut still closes the document.
+        let shortcut = shortcuts::from_event(
+            ctrl_w,
+            iced::event::Status::Captured,
+            iced::window::Id::unique(),
+        );
+        assert_eq!(shortcut, Some(Message::CloseDocument));
+        let _ = send(&mut app, Message::CloseDocument);
+        assert!(matches!(app.screen(), Screen::Empty));
+    }
+
+    #[test]
     fn single_pane_modes() {
         let (mut app, _dir) = markdown_app("text");
 
@@ -545,6 +653,15 @@ mod tests {
             vec![Message::DiscardAndContinue]
         );
         assert_eq!(click(&app, CANCEL), vec![Message::CancelPending]);
+    }
+
+    #[test]
+    fn closing_prompt_names_the_document() {
+        let (app, _dir) = markdown_app("text");
+        assert_eq!(
+            prompt_text(&app, &PendingAction::Close),
+            "Save changes to notes.md before closing it?"
+        );
     }
 
     #[test]
@@ -695,6 +812,19 @@ mod tests {
         let snapshot = ui.snapshot(&iced::Theme::Light).unwrap();
         assert!(snapshot.matches_image(dir.join("markdown.png")).unwrap());
         assert!(dir.join("markdown-tiny-skia.png").exists());
+    }
+
+    /// `MAHKU_SNAPSHOT_DIR=dir cargo test snapshot_of_the_empty` writes
+    /// `dir/empty-tiny-skia.png`, the empty screen.
+    #[test]
+    fn snapshot_of_the_empty_screen() {
+        let app = app(None);
+        let (dir, _temp) = crate::test_support::snapshot_dir();
+        let _ = fs::remove_file(dir.join("empty-tiny-skia.png"));
+        let mut ui = simulator(app.view());
+        let snapshot = ui.snapshot(&iced::Theme::Light).unwrap();
+        assert!(snapshot.matches_image(dir.join("empty.png")).unwrap());
+        assert!(dir.join("empty-tiny-skia.png").exists());
     }
 
     #[test]
