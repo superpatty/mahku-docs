@@ -1,10 +1,10 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <rect x="16" y="16" width="224" height="224" rx="52" fill="#1e5b82"/>
-  <polygon points="68,40 152,40 192,80 192,216 68,216" fill="#ffffff"/>
-  <polygon points="152,40 152,80 192,80" fill="#a9c7dd"/>
-  <rect x="88" y="100" width="56" height="14" rx="7" fill="#f29a38"/>
-  <rect x="88" y="128" width="84" height="10" rx="5" fill="#5d87a8"/>
-  <rect x="88" y="148" width="84" height="10" rx="5" fill="#5d87a8"/>
-  <rect x="88" y="168" width="62" height="10" rx="5" fill="#5d87a8"/>
-  <rect x="88" y="188" width="74" height="10" rx="5" fill="#5d87a8"/>
+  <defs><linearGradient id="fill0" gradientUnits="userSpaceOnUse" x1="0" y1="16" x2="0" y2="240"><stop offset="0" stop-color="#6c78f7"/><stop offset="1" stop-color="#4652de"/></linearGradient></defs>
+  <rect x="16" y="16" width="224" height="224" rx="52" fill="url(#fill0)"/>
+  <polygon points="58,39 152,39 198,85 198,229 58,229" fill="#1a1f6e" fill-opacity="0.25"/>
+  <polygon points="58,34 152,34 198,80 198,224 58,224" fill="#ffffff"/>
+  <polygon points="152,34 152,80 198,80" fill="#c5cafc"/>
+  <polygon points="78,164 78,88 106,88 128,121 150,88 178,88 178,164 154,164 154,125 128,164 102,125 102,164" fill="#5865f2"/>
+  <rect x="78" y="182" width="100" height="12" rx="6" fill="#b3b9f9"/>
+  <rect x="78" y="202" width="62" height="12" rx="6" fill="#b3b9f9"/>
 </svg>

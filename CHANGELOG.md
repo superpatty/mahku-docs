@@ -50,6 +50,9 @@ First version. Nothing has been published yet.
   X11, macOS and Windows; winit 0.30 does not deliver drops on native Wayland.
 - Linux desktop integration: a `.desktop` entry for Markdown and PDF files, an app icon
   (SVG and PNG) and the window icon.
+- App icon: a white page with a folded corner and a bold geometric M (for Mahku) above
+  two lines of text, on a rounded blue-violet square in the app's accent color. Drawn as
+  shapes in `src/icon.rs`, no font; it stays legible down to 32 px.
 - `scripts/install-linux.sh`: per-user install without sudo (`--prefix`, `--uninstall`).
   An installed `mahku` finds PDFium in `<prefix>/lib/mahku-docs/`.
 - Identifiable builds: `mahku --version` prints the git commit and commit date the build

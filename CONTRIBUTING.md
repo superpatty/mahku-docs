@@ -154,6 +154,9 @@ values to the crate (`MAHKU_STAMP_COMMIT`, `MAHKU_STAMP_DATE` as Unix seconds,
   set in `src/lib.rs` (`APP_ID`) must stay `mahku-docs`.
 - `assets/linux/mahku-docs.svg` and `.png` are generated from `src/icon.rs`; a test
   fails if they drift. After changing the icon, run `MAHKU_WRITE_ICONS=1 cargo test icon`.
+  Shapes are filled with a solid color, a translucent color or a vertical gradient; each
+  fill is written to the SVG and drawn by tiny-skia, so keep the two in step when adding
+  one. Check the result at 32 and 16 px, where thin details disappear.
 - `scripts/install-linux.sh` installs per user. Try it with
   `--prefix "$(mktemp -d)"`, never against your real home directory while testing.
 - `THIRD-PARTY-NOTICES.md` is maintained by hand; `docs/licenses/` holds generated

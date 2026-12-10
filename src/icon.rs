@@ -1,16 +1,20 @@
-//! The application icon: a page with a folded corner and a few lines of text
-//! on a rounded blue square.
+//! The application icon: a white page with a folded corner on a rounded
+//! blue-violet square, with a bold geometric M (for Mahku) and two lines of
+//! text on the page.
 //!
-//! The icon is described once, as a list of simple shapes on a 256 x 256
-//! canvas. [`svg`] writes it as SVG (the scalable icon installed for the
-//! desktop) and [`rgba`] rasterizes it with tiny-skia (the window icon, and
-//! the PNG installed next to the SVG). A test checks that the files in
-//! `assets/linux/` match this code; regenerate them with
+//! The icon is described once, as a list of simple filled shapes on a
+//! 256 x 256 canvas. [`svg`] writes it as SVG (the scalable icon installed
+//! for the desktop) and [`rgba`] rasterizes it with tiny-skia (the window
+//! icon, and the PNG installed next to the SVG). A test checks that the files
+//! in `assets/linux/` match this code; regenerate them with
 //! `MAHKU_WRITE_ICONS=1 cargo test icon`.
 
 use std::fmt::Write as _;
 
-use tiny_skia::{Color, FillRule, Paint, PathBuilder, Pixmap, Transform};
+use tiny_skia::{
+    Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, Shader,
+    SpreadMode, Transform,
+};
 
 /// The side of the square canvas the shapes are drawn on.
 pub const CANVAS: f32 = 256.0;
@@ -21,11 +25,35 @@ pub const WINDOW_ICON_SIZE: u32 = 64;
 /// The size of the PNG icon installed for the desktop, in pixels.
 pub const PNG_SIZE: u32 = 256;
 
-const BLUE: [u8; 3] = [0x1e, 0x5b, 0x82];
+/// iced's primary color (the toolbar buttons), used for the M.
+const ACCENT: [u8; 3] = [0x58, 0x65, 0xf2];
+/// The background runs from a lighter to a deeper shade of the accent.
+const ACCENT_LIGHT: [u8; 3] = [0x6c, 0x78, 0xf7];
+const ACCENT_DEEP: [u8; 3] = [0x46, 0x52, 0xde];
 const WHITE: [u8; 3] = [0xff, 0xff, 0xff];
-const FOLD: [u8; 3] = [0xa9, 0xc7, 0xdd];
-const ORANGE: [u8; 3] = [0xf2, 0x9a, 0x38];
-const LINE: [u8; 3] = [0x5d, 0x87, 0xa8];
+/// The back of the folded corner.
+const FOLD: [u8; 3] = [0xc5, 0xca, 0xfc];
+/// The lines of text.
+const LINE: [u8; 3] = [0xb3, 0xb9, 0xf9];
+/// The page's shadow, drawn translucent.
+const SHADOW: [u8; 3] = [0x1a, 0x1f, 0x6e];
+
+/// How a shape is filled.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Fill {
+    /// One opaque color.
+    Solid([u8; 3]),
+    /// One color at `opacity` (0 to 1) over the shapes below.
+    Translucent([u8; 3], f32),
+    /// A vertical gradient from `top` at canvas height `y1` to `bottom` at
+    /// `y2`, padded beyond them.
+    Vertical {
+        y1: f32,
+        top: [u8; 3],
+        y2: f32,
+        bottom: [u8; 3],
+    },
+}
 
 /// One filled shape of the icon, in canvas coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -37,61 +65,131 @@ enum Shape {
         width: f32,
         height: f32,
         r: f32,
-        color: [u8; 3],
+        fill: Fill,
     },
     /// A closed polygon.
     Polygon {
         points: &'static [(f32, f32)],
-        color: [u8; 3],
+        fill: Fill,
     },
 }
 
-const fn line(y: f32, width: f32, color: [u8; 3], height: f32) -> Shape {
+/// A line of text: a fully rounded bar.
+const fn line(y: f32, width: f32) -> Shape {
     Shape::RoundedRect {
-        x: 88.0,
+        x: 78.0,
         y,
         width,
-        height,
-        r: height / 2.0,
-        color,
+        height: 12.0,
+        r: 6.0,
+        fill: Fill::Solid(LINE),
     }
 }
 
+/// The page, its top-right corner cut off for the fold.
+const PAGE: [(f32, f32); 5] = [
+    (58.0, 34.0),
+    (152.0, 34.0),
+    (198.0, 80.0),
+    (198.0, 224.0),
+    (58.0, 224.0),
+];
+
+/// [`PAGE`] moved down by 5, for its shadow.
+const PAGE_SHADOW: [(f32, f32); 5] = [
+    (58.0, 39.0),
+    (152.0, 39.0),
+    (198.0, 85.0),
+    (198.0, 229.0),
+    (58.0, 229.0),
+];
+
+/// The M, as one polygon. Its box is x 78 to 178, y 88 to 164. The stems
+/// are 24 wide with flat tops 28 wide; the diagonals have a slope of 1.5 and
+/// are 24 thick measured square to the stroke (39 / 26 down, 43 / sqrt(3.25)
+/// across), so every stroke has the same weight. The V is cut deep: its
+/// point reaches the baseline, which keeps the letter open and bold when the
+/// icon is small.
+const M: [(f32, f32); 12] = [
+    (78.0, 164.0),
+    (78.0, 88.0),
+    (106.0, 88.0),
+    (128.0, 121.0),
+    (150.0, 88.0),
+    (178.0, 88.0),
+    (178.0, 164.0),
+    (154.0, 164.0),
+    (154.0, 125.0),
+    (128.0, 164.0),
+    (102.0, 125.0),
+    (102.0, 164.0),
+];
+
 /// The icon, back to front.
-const SHAPES: [Shape; 8] = [
+const SHAPES: [Shape; 7] = [
     Shape::RoundedRect {
         x: 16.0,
         y: 16.0,
         width: 224.0,
         height: 224.0,
         r: 52.0,
-        color: BLUE,
-    },
-    // The page, its top-right corner cut off for the fold.
-    Shape::Polygon {
-        points: &[
-            (68.0, 40.0),
-            (152.0, 40.0),
-            (192.0, 80.0),
-            (192.0, 216.0),
-            (68.0, 216.0),
-        ],
-        color: WHITE,
+        fill: Fill::Vertical {
+            y1: 16.0,
+            top: ACCENT_LIGHT,
+            y2: 240.0,
+            bottom: ACCENT_DEEP,
+        },
     },
     Shape::Polygon {
-        points: &[(152.0, 40.0), (152.0, 80.0), (192.0, 80.0)],
-        color: FOLD,
+        points: &PAGE_SHADOW,
+        fill: Fill::Translucent(SHADOW, 0.25),
     },
-    // A heading and four lines of text.
-    line(100.0, 56.0, ORANGE, 14.0),
-    line(128.0, 84.0, LINE, 10.0),
-    line(148.0, 84.0, LINE, 10.0),
-    line(168.0, 62.0, LINE, 10.0),
-    line(188.0, 74.0, LINE, 10.0),
+    Shape::Polygon {
+        points: &PAGE,
+        fill: Fill::Solid(WHITE),
+    },
+    Shape::Polygon {
+        points: &[(152.0, 34.0), (152.0, 80.0), (198.0, 80.0)],
+        fill: Fill::Solid(FOLD),
+    },
+    Shape::Polygon {
+        points: &M,
+        fill: Fill::Solid(ACCENT),
+    },
+    line(182.0, 100.0),
+    line(202.0, 62.0),
 ];
 
 fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
+}
+
+/// The SVG fill attributes for `fill`. A gradient is written to `out` first,
+/// under an id made from `index`.
+fn svg_fill(out: &mut String, index: usize, fill: Fill) -> String {
+    match fill {
+        Fill::Solid(color) => format!("fill=\"{}\"", hex(color)),
+        Fill::Translucent(color, opacity) => {
+            format!("fill=\"{}\" fill-opacity=\"{opacity}\"", hex(color))
+        }
+        Fill::Vertical {
+            y1,
+            top,
+            y2,
+            bottom,
+        } => {
+            // Writing to a String cannot fail.
+            let _ = writeln!(
+                out,
+                "  <defs><linearGradient id=\"fill{index}\" gradientUnits=\"userSpaceOnUse\" \
+                 x1=\"0\" y1=\"{y1}\" x2=\"0\" y2=\"{y2}\"><stop offset=\"0\" stop-color=\"{}\"/>\
+                 <stop offset=\"1\" stop-color=\"{}\"/></linearGradient></defs>",
+                hex(top),
+                hex(bottom)
+            );
+            format!("fill=\"url(#fill{index})\"")
+        }
+    }
 }
 
 /// The icon as an SVG document.
@@ -101,7 +199,7 @@ pub fn svg() -> String {
         "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"256\" height=\"256\" \
          viewBox=\"0 0 256 256\">\n",
     );
-    for shape in SHAPES {
+    for (index, shape) in SHAPES.into_iter().enumerate() {
         // Writing to a String cannot fail.
         let _ = match shape {
             Shape::RoundedRect {
@@ -110,21 +208,19 @@ pub fn svg() -> String {
                 width,
                 height,
                 r,
-                color,
-            } => writeln!(
-                out,
-                "  <rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\" rx=\"{r}\" \
-                 fill=\"{}\"/>",
-                hex(color)
-            ),
-            Shape::Polygon { points, color } => {
-                let points: Vec<String> = points.iter().map(|(x, y)| format!("{x},{y}")).collect();
+                fill,
+            } => {
+                let fill = svg_fill(&mut out, index, fill);
                 writeln!(
                     out,
-                    "  <polygon points=\"{}\" fill=\"{}\"/>",
-                    points.join(" "),
-                    hex(color)
+                    "  <rect x=\"{x}\" y=\"{y}\" width=\"{width}\" height=\"{height}\" rx=\"{r}\" \
+                     {fill}/>"
                 )
+            }
+            Shape::Polygon { points, fill } => {
+                let fill = svg_fill(&mut out, index, fill);
+                let points: Vec<String> = points.iter().map(|(x, y)| format!("{x},{y}")).collect();
+                writeln!(out, "  <polygon points=\"{}\" {fill}/>", points.join(" "))
             }
         };
     }
@@ -158,6 +254,38 @@ fn push_rounded_rect(path: &mut PathBuilder, x: f32, y: f32, width: f32, height:
     path.close();
 }
 
+fn color([r, g, b]: [u8; 3]) -> Color {
+    Color::from_rgba8(r, g, b, 255)
+}
+
+/// The tiny-skia shader for `fill`, in canvas coordinates. `None` if
+/// tiny-skia rejects the gradient.
+fn shader(fill: Fill) -> Option<Shader<'static>> {
+    match fill {
+        Fill::Solid(rgb) => Some(Shader::SolidColor(color(rgb))),
+        Fill::Translucent(rgb, opacity) => {
+            let mut color = color(rgb);
+            color.apply_opacity(opacity);
+            Some(Shader::SolidColor(color))
+        }
+        Fill::Vertical {
+            y1,
+            top,
+            y2,
+            bottom,
+        } => LinearGradient::new(
+            Point::from_xy(0.0, y1),
+            Point::from_xy(0.0, y2),
+            vec![
+                GradientStop::new(0.0, color(top)),
+                GradientStop::new(1.0, color(bottom)),
+            ],
+            SpreadMode::Pad,
+            Transform::identity(),
+        ),
+    }
+}
+
 /// The icon rasterized at `size` x `size` pixels, as straight (not
 /// premultiplied) RGBA bytes, row by row. `None` for a zero size.
 #[must_use]
@@ -165,34 +293,37 @@ pub fn rgba(size: u32) -> Option<Vec<u8>> {
     let mut pixmap = Pixmap::new(size, size)?;
     #[allow(clippy::cast_precision_loss, reason = "icon sizes are small")]
     let scale = size as f32 / CANVAS;
+    // tiny-skia applies the transform to the shader as well as the path.
     let transform = Transform::from_scale(scale, scale);
     for shape in SHAPES {
         let mut path = PathBuilder::new();
-        let color = match shape {
+        let fill = match shape {
             Shape::RoundedRect {
                 x,
                 y,
                 width,
                 height,
                 r,
-                color,
+                fill,
             } => {
                 push_rounded_rect(&mut path, x, y, width, height, r);
-                color
+                fill
             }
-            Shape::Polygon { points, color } => {
+            Shape::Polygon { points, fill } => {
                 let (first, rest) = points.split_first()?;
                 path.move_to(first.0, first.1);
                 for &(x, y) in rest {
                     path.line_to(x, y);
                 }
                 path.close();
-                color
+                fill
             }
         };
-        let mut paint = Paint::default();
-        paint.set_color(Color::from_rgba8(color[0], color[1], color[2], 255));
-        paint.anti_alias = true;
+        let paint = Paint {
+            shader: shader(fill)?,
+            anti_alias: true,
+            ..Paint::default()
+        };
         pixmap.fill_path(&path.finish()?, &paint, FillRule::Winding, transform, None);
     }
     Some(
@@ -230,16 +361,66 @@ mod tests {
         pixels[at..at + 4].try_into().unwrap()
     }
 
+    /// Asserts that `actual` is within 2 of `expected` in every channel.
+    fn assert_near(actual: [u8; 4], expected: [u8; 4], what: &str) {
+        let off = actual
+            .iter()
+            .zip(expected)
+            .map(|(a, b)| a.abs_diff(b))
+            .max()
+            .unwrap();
+        assert!(off <= 2, "{what}: {actual:?} is not {expected:?}");
+    }
+
     #[test]
-    fn the_icon_has_a_transparent_margin_and_a_white_page() {
+    fn the_icon_has_a_transparent_margin_a_page_and_an_m() {
         let size = 128;
         let pixels = rgba(size).unwrap();
         assert_eq!(pixels.len(), (size * size * 4) as usize);
         assert_eq!(pixel(&pixels, size, 0, 0)[3], 0, "corners are transparent");
-        assert_eq!(pixel(&pixels, size, 10, 64), [0x1e, 0x5b, 0x82, 255]);
-        assert_eq!(pixel(&pixels, size, 40, 100), [255, 255, 255, 255]);
-        assert_eq!(pixel(&pixels, size, 50, 53), [0xf2, 0x9a, 0x38, 255]);
+        // Pixel (x, y) covers canvas (2x..2x+2, 2y..2y+2).
+        let accent = [0x58, 0x65, 0xf2, 255];
+        let white = [255, 255, 255, 255];
+        for (x, y, expected, what) in [
+            (35, 30, white, "page"),
+            (45, 64, accent, "M stem"),
+            (64, 78, accent, "V point"),
+            (64, 52, white, "above the V"),
+            (90, 35, [0xc5, 0xca, 0xfc, 255], "fold"),
+            (60, 94, [0xb3, 0xb9, 0xf9, 255], "text"),
+        ] {
+            assert_eq!(pixel(&pixels, size, x, y), expected, "{what}");
+        }
         assert_eq!(rgba(0), None);
+        // The text lines, built at run time too.
+        assert_eq!(SHAPES[5..], [line(182.0, 100.0), line(202.0, 62.0)]);
+    }
+
+    #[test]
+    fn the_background_is_a_vertical_gradient_and_the_page_casts_a_shadow() {
+        let size = 256;
+        let pixels = rgba(size).unwrap();
+        // Pads beyond the gradient's ends, which are the square's edges;
+        // halfway down, beside the page, it is between the two.
+        for (x, y, expected, what) in [
+            (128, 17, [0x6c, 0x78, 0xf7, 255], "top"),
+            (128, 238, [0x46, 0x52, 0xde, 255], "bottom"),
+            (30, 128, [0x59, 0x65, 0xeb, 255], "middle"),
+        ] {
+            assert_near(pixel(&pixels, size, x, y), expected, what);
+        }
+        // A quarter of SHADOW over the gradient just below the page.
+        let below = pixel(&pixels, size, 128, 226);
+        let beside = pixel(&pixels, size, 40, 226);
+        for channel in 0..3 {
+            let mixed =
+                (f32::from(beside[channel]) * 0.75 + f32::from(SHADOW[channel]) * 0.25).round();
+            assert!(
+                (f32::from(below[channel]) - mixed).abs() <= 2.0,
+                "shadow {below:?} beside {beside:?}"
+            );
+        }
+        assert_eq!(below[3], 255);
     }
 
     #[test]
@@ -257,13 +438,44 @@ mod tests {
     fn the_svg_describes_every_shape() {
         let svg = svg();
         assert!(svg.starts_with("<svg xmlns=\"http://www.w3.org/2000/svg\""));
-        assert_eq!(svg.matches("<rect ").count(), 6);
-        assert_eq!(svg.matches("<polygon ").count(), 2);
+        assert_eq!(svg.matches("<rect ").count(), 3);
+        assert_eq!(svg.matches("<polygon ").count(), 4);
         assert!(svg.contains(
-            "<rect x=\"16\" y=\"16\" width=\"224\" height=\"224\" rx=\"52\" fill=\"#1e5b82\"/>"
+            "<defs><linearGradient id=\"fill0\" gradientUnits=\"userSpaceOnUse\" x1=\"0\" \
+             y1=\"16\" x2=\"0\" y2=\"240\"><stop offset=\"0\" stop-color=\"#6c78f7\"/><stop \
+             offset=\"1\" stop-color=\"#4652de\"/></linearGradient></defs>"
         ));
-        assert!(svg.contains("<polygon points=\"152,40 152,80 192,80\" fill=\"#a9c7dd\"/>"));
+        assert!(svg.contains(
+            "<rect x=\"16\" y=\"16\" width=\"224\" height=\"224\" rx=\"52\" \
+             fill=\"url(#fill0)\"/>"
+        ));
+        assert!(svg.contains("fill=\"#1a1f6e\" fill-opacity=\"0.25\"/>"));
+        assert!(svg.contains("<polygon points=\"152,34 152,80 198,80\" fill=\"#c5cafc\"/>"));
+        assert!(svg.contains("128,164 102,125 102,164\" fill=\"#5865f2\"/>"));
+        // Self-contained: no links, fonts, text or images.
+        for absent in ["href", "<text", "<image", "font", "<style"] {
+            assert!(!svg.contains(absent), "the SVG has {absent}");
+        }
         assert!(svg.ends_with("</svg>\n"));
+    }
+
+    #[test]
+    fn the_m_strokes_have_one_weight() {
+        // Stem width, and the diagonals' thickness square to the stroke.
+        let stem = M[11].0 - M[0].0;
+        let thickness = |upper: (f32, f32), lower: (f32, f32), slope: f32| {
+            let offset = (lower.1 - slope * lower.0) - (upper.1 - slope * upper.0);
+            offset / slope.hypot(1.0)
+        };
+        let slope = (M[3].1 - M[2].1) / (M[3].0 - M[2].0);
+        assert!((thickness(M[2], M[10], slope) - stem).abs() < 0.5);
+        assert!((thickness(M[4], M[8], -slope) - stem).abs() < 0.5);
+        // The V's edges are parallel, and the M is symmetric.
+        assert!(((M[9].1 - M[10].1) / (M[9].0 - M[10].0) - slope).abs() < 1e-6);
+        for (left, right) in [(0, 6), (1, 5), (2, 4), (10, 8), (11, 7)] {
+            assert_eq!(M[left].1, M[right].1);
+            assert_eq!(M[left].0 + M[right].0, 256.0);
+        }
     }
 
     /// The installed icon files match this code. `MAHKU_WRITE_ICONS=1`
