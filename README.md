@@ -52,6 +52,11 @@ PDF:
   the view), Previous / Next, the zoom level, zoom out / zoom in, and Fit width.
 - Zoom steps from 25% to 500%. Fit width (the default) sizes the widest page to the
   window and follows window resizes. Zooming keeps your place on the current page.
+- Click the zoom percentage to type one: the field opens with the current value
+  selected. Enter applies a whole number from 25 to 500 (a trailing `%` is fine; values
+  outside the range are clamped) and leaves Fit width, like the zoom buttons. Esc, or
+  clicking elsewhere, cancels; anything that is not a number is ignored and the field
+  shows the zoom in effect again.
 - Pages render in the background, only around what is on screen, at the screen's scale
   factor so text stays sharp on high-DPI displays. Rendered pages are cached up to
   256 MiB; very large pages are rendered at no more than 4096 x 4096 pixels and scaled.
@@ -229,12 +234,16 @@ On macOS, use Cmd instead of Ctrl.
 | Ctrl+- | Zoom the PDF out |
 | Ctrl+0 | Fit the PDF page width to the window |
 | F11 | Toggle fullscreen |
-| Esc | Leave fullscreen, or cancel the unsaved-changes prompt |
+| Esc | Leave fullscreen, or cancel the unsaved-changes prompt or the typed PDF zoom |
 
 The Ctrl shortcuts, F5 and F11 work while the editor has focus. Page Down/Up, Home/End,
 Down/Up and Esc go to the editor first when it has focus (they move the cursor; Esc
 releases focus) and act on the window otherwise. Holding a key down does not repeat a
 shortcut.
+
+While you type a PDF zoom percentage, Esc cancels the typing (it does not leave
+fullscreen), Left/Right/Home/End move the cursor in the field, and Page Down/Up and
+Down/Up do nothing until you press Enter or Esc. The Ctrl shortcuts still work.
 
 Closing the window keeps unsaved work for the next start (see [Hot exit](#hot-exit)).
 Ctrl+W closes only the document, and asks first if it has unsaved changes.

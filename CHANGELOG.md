@@ -22,6 +22,9 @@ First version. Nothing has been published yet.
 - Read-only PDF viewer rendered with PDFium, loaded at runtime: continuous scrolling,
   page navigation (Page Up/Down, Home/End, arrow keys), zoom from 25% to 500% and fit
   width, background rendering at the screen's scale factor with a bounded page cache.
+- PDF zoom can be typed: click the zoom percentage, type a whole number (25 to 500,
+  clamped; a trailing `%` is accepted) and press Enter. Esc or clicking elsewhere
+  cancels, invalid input is ignored, and zooming any other way replaces the typed value.
 - Close the document (Ctrl+W, Close button) without closing the window. The empty
   screen says "No document is currently loaded" and has New and Open buttons. Unsaved
   changes are asked about first; a closed document is not restored at the next start,

@@ -96,7 +96,10 @@ process, because PDFium can only be loaded once per process.
   `src/main.rs` launcher.
 - Do not use coverage-off attributes or extra exclusions to reach the number. Write tests.
 - Test views too: build the `Element` and inspect it with the `iced_test` simulator
-  (see `src/view.rs`). Widget tests use the tiny-skia CPU renderer, set via
+  (see `src/view.rs`). The simulator is one frame; for interactions that span frames
+  (focus, typing into a field the app updates, widget operations from tasks, events
+  that reach the shortcut subscription), use `test_support::Harness` (see the zoom field
+  tests in `src/pdf_view.rs`). Widget tests use the tiny-skia CPU renderer, set via
   `.cargo/config.toml`, so they run the same with or without a GPU.
 - Tests must not need a display server.
 - Tests that render real PDFs need PDFium (`scripts/fetch-pdfium.sh`). Without it they
@@ -108,7 +111,8 @@ process, because PDFium can only be loaded once per process.
   `dir/markdown-tiny-skia.png`, `dir/pdf-tiny-skia.png` and `dir/empty-tiny-skia.png`,
   and of the folder sidebar to `dir/sidebar-markdown-tiny-skia.png`,
   `dir/sidebar-collapsed-tiny-skia.png` and `dir/sidebar-narrow-tiny-skia.png` (480
-  pixels wide), for a visual check. `sidebar-markdown`, `markdown` and `pdf` are the
+  pixels wide), and of the PDF zoom field being edited to
+  `dir/zoom-field-tiny-skia.png`, for a visual check. `sidebar-markdown`, `markdown` and `pdf` are the
   README screenshots in `docs/screenshots/` (`sidebar.png`, `markdown.png`, `pdf.png`).
 
 ## Packaging files
