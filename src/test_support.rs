@@ -18,7 +18,7 @@ use iced_test::core::{clipboard, widget};
 use iced_test::futures::futures::StreamExt;
 use iced_test::futures::futures::executor::block_on;
 use iced_test::runtime::user_interface::{self, UserInterface};
-use iced_test::runtime::{Action, task};
+use iced_test::runtime::{Action, clipboard as runtime_clipboard, task};
 use iced_test::selector::{Bounded, Selector};
 
 use crate::app::{App, Message};
@@ -73,13 +73,15 @@ pub struct TaskRun {
     pub widget_operations: usize,
     /// The windows `window::run` callbacks ran on (with the fake window).
     pub windows_run: Vec<window::Id>,
+    /// Everything the task wrote to the standard clipboard, in order.
+    pub clipboard_writes: Vec<String>,
 }
 
 /// Runs `task` to completion, answering window queries from `window`.
 ///
 /// `None` simulates an application with no open window. Any action other than
-/// window-mode queries and changes, `window::run`, widget operations, output and exit fails
-/// the test.
+/// window-mode queries and changes, `window::run`, widget operations, writes to the
+/// standard clipboard, output and exit fails the test.
 pub fn drive(task: Task<Message>, window: Option<&FakeWindow>) -> TaskRun {
     let mut run = TaskRun::default();
     let Some(mut stream) = task::into_stream(task) else {
@@ -92,6 +94,10 @@ pub fn drive(task: Task<Message>, window: Option<&FakeWindow>) -> TaskRun {
                 Action::Output(message) => run.messages.push(message),
                 Action::Exit => run.exited = true,
                 Action::Widget(_) => run.widget_operations += 1,
+                Action::Clipboard(runtime_clipboard::Action::Write {
+                    target: clipboard::Kind::Standard,
+                    contents,
+                }) => run.clipboard_writes.push(contents),
                 Action::Window(window::Action::GetLatest(reply)) => {
                     reply.send(window.map(|w| w.id)).unwrap();
                 }
@@ -506,6 +512,8 @@ pub struct Harness {
     pub app: App,
     /// Every message the app received through the harness, in order.
     pub sent: Vec<Message>,
+    /// Everything the app's tasks wrote to the standard clipboard, in order.
+    pub clipboard: Vec<String>,
     renderer: iced::Renderer,
     cache: Option<user_interface::Cache>,
     cursor: mouse::Cursor,
@@ -529,6 +537,7 @@ impl Harness {
         Self {
             app,
             sent: Vec::new(),
+            clipboard: Vec::new(),
             renderer,
             cache: Some(user_interface::Cache::default()),
             cursor: mouse::Cursor::Unavailable,
@@ -627,6 +636,10 @@ impl Harness {
                 match action {
                     Action::Output(message) => messages.push(message),
                     Action::Widget(operation) => self.operate(operation),
+                    Action::Clipboard(runtime_clipboard::Action::Write {
+                        target: clipboard::Kind::Standard,
+                        contents,
+                    }) => self.clipboard.push(contents),
                     Action::Window(window::Action::GetLatest(reply)) => {
                         reply.send(None).unwrap();
                     }
@@ -656,6 +669,18 @@ impl Harness {
 fn an_empty_task_does_nothing() {
     let run = drive(Task::none(), None);
     assert_eq!(run, TaskRun::default());
+}
+
+#[test]
+fn clipboard_writes_are_recorded() {
+    let run = drive(iced::clipboard::write("copied text".to_owned()), None);
+    assert_eq!(run.clipboard_writes, ["copied text"]);
+}
+
+#[test]
+#[should_panic(expected = "unexpected action")]
+fn other_clipboard_actions_fail_the_test() {
+    let _ = drive(iced::clipboard::write_primary("selection".to_owned()), None);
 }
 
 #[test]

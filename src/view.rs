@@ -7,7 +7,7 @@
 //! session is parked), a notice and the error message. Then the body:
 //!
 //! - no document: says so, with New and Open buttons, how to open a file and
-//!   the version of this build;
+//!   the version of this build, which a click copies to the clipboard;
 //! - Markdown: editor and live preview, side by side with a draggable divider
 //!   (a `pane_grid`), or either one alone;
 //! - PDF: the page viewer ([`pdf_view`](crate::pdf_view)), or a loading or
@@ -19,9 +19,9 @@
 
 use iced::widget::{
     Column, Row, button, column, container, markdown, pane_grid, row, scrollable, space, text,
-    text_editor,
+    text_editor, tooltip,
 };
-use iced::{Center, Element, Fill, Font};
+use iced::{Center, Element, Fill, Font, Theme};
 
 use crate::app::{App, Message, Pane, PendingAction, Screen, ViewMode};
 use crate::document::Document;
@@ -55,6 +55,12 @@ pub const OPEN_HINT: &str = "Press Cmd+N for a new Markdown document, Cmd+O to o
 
 /// Example command shown under [`OPEN_HINT`].
 pub const OPEN_EXAMPLE: &str = "mahku path/to/notes.md";
+
+/// Tooltip of the version line on the empty screen: a click copies it.
+pub const COPY_VERSION: &str = "Click to copy";
+
+/// Shown in place of the version for a moment after a click copied it.
+pub const VERSION_COPIED: &str = "Copied to clipboard";
 
 /// Shown on the empty screen while a folder is open.
 pub const PICK_FROM_SIDEBAR: &str = "Or pick a document in the sidebar.";
@@ -140,7 +146,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
     }
 
     let body = match app.screen() {
-        Screen::Empty => centered(empty_state(app.folder().is_some())),
+        Screen::Empty => centered(empty_state(app.folder().is_some(), app.version_copied())),
         Screen::Markdown(doc) => markdown_body(app, doc),
         Screen::Pdf(doc) => pdf_view::body(doc),
         Screen::Other(document) => centered(placeholder(document)),
@@ -428,12 +434,49 @@ fn preview_pane(doc: &MarkdownDoc) -> Element<'_, Message> {
         .into()
 }
 
-fn empty_state<'a>(folder_open: bool) -> Column<'a, Message> {
+/// The version line of the empty screen: which build this is, as
+/// `mahku --version` prints it. It reads as small secondary text, brighter
+/// under the pointer; a click copies it (the tooltip says so) and
+/// `copied` swaps it for a confirmation of the same height.
+fn version_line<'a>(copied: bool) -> Element<'a, Message> {
+    let label = if copied {
+        text(VERSION_COPIED)
+    } else {
+        text(crate::cli::version())
+    };
+    tooltip(
+        button(label.size(11))
+            .padding(0)
+            .style(version_style)
+            .on_press(Message::CopyVersion),
+        container(text(COPY_VERSION).size(11))
+            .padding([2, 6])
+            .style(container::rounded_box),
+        // Beside the line, clear of the app name and the headline.
+        tooltip::Position::Right,
+    )
+    .into()
+}
+
+/// Secondary text, like the app name above it; the normal text color under
+/// the pointer.
+fn version_style(theme: &Theme, status: button::Status) -> button::Style {
+    let palette = theme.extended_palette();
+    let text_color = match status {
+        button::Status::Hovered | button::Status::Pressed => palette.background.base.text,
+        button::Status::Active | button::Status::Disabled => palette.secondary.base.color,
+    };
+    button::Style {
+        text_color,
+        ..button::Style::default()
+    }
+}
+
+fn empty_state<'a>(folder_open: bool, version_copied: bool) -> Column<'a, Message> {
     let mut content = column![
         column![
             text(crate::APP_NAME).size(14).style(text::secondary),
-            // Which build this is, as `mahku --version` prints it.
-            text(crate::cli::version()).size(11).style(text::secondary),
+            version_line(version_copied),
         ]
         .spacing(2)
         .align_x(Center),
@@ -487,7 +530,7 @@ mod tests {
     use super::*;
     use crate::cli::Options;
     use crate::preview::plain_text;
-    use crate::test_support::{app_with, app_with_state, send};
+    use crate::test_support::{Harness, app_with, app_with_state, send};
     use iced_test::{selector, simulator};
     use std::fs;
     use std::path::Path;
@@ -574,11 +617,109 @@ mod tests {
             (OPEN, Message::Open),
             (OPEN_FOLDER, Message::OpenFolder),
         ] {
-            let mut ui = simulator(empty_state(false));
+            let mut ui = simulator(empty_state(false, false));
             assert!(ui.find(NO_DOCUMENT).is_ok());
             let _ = ui.click(label).unwrap_or_else(|_| panic!("no {label:?}"));
             assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![message]);
         }
+    }
+
+    #[test]
+    fn clicking_the_version_line_asks_to_copy_it() {
+        let app = app(None);
+        assert_eq!(
+            click(&app, crate::cli::version().as_str()),
+            vec![Message::CopyVersion]
+        );
+    }
+
+    #[test]
+    fn clicking_the_version_line_copies_exactly_what_it_shows() {
+        let version = crate::cli::version();
+        let mut ui = Harness::new(app(None));
+        assert!(ui.find(version.as_str()).is_some());
+
+        let _ = ui.click(version.as_str());
+
+        assert_eq!(ui.sent, vec![Message::CopyVersion]);
+        assert_eq!(ui.clipboard, [version]);
+        assert!(ui.find(VERSION_COPIED).is_some());
+    }
+
+    #[test]
+    fn the_version_line_confirms_the_copy_until_it_expires() {
+        let version = crate::cli::version();
+        let mut app = app(None);
+        let _ = send(&mut app, Message::CopyVersion);
+        {
+            let mut ui = simulator(app.view());
+            assert!(ui.find(VERSION_COPIED).is_ok());
+            assert!(ui.find(version.as_str()).is_err());
+            // The headline and the buttons stay.
+            assert!(ui.find(NO_DOCUMENT).is_ok());
+        }
+
+        let _ = send(&mut app, Message::VersionCopyExpired(1));
+        let mut ui = simulator(app.view());
+        assert!(ui.find(VERSION_COPIED).is_err());
+        assert!(ui.find(version.as_str()).is_ok());
+    }
+
+    #[test]
+    fn the_confirmation_takes_the_room_of_the_version_line() {
+        let headline = |copied| {
+            let mut ui = simulator(empty_state(false, copied));
+            ui.find(NO_DOCUMENT).unwrap().bounds()
+        };
+        assert_eq!(headline(true), headline(false));
+    }
+
+    #[test]
+    fn the_version_line_is_secondary_text_that_brightens_under_the_pointer() {
+        let theme = Theme::Light;
+        let palette = theme.extended_palette();
+        let color = |status| version_style(&theme, status).text_color;
+        for status in [button::Status::Active, button::Status::Disabled] {
+            assert_eq!(color(status), palette.secondary.base.color);
+        }
+        for status in [button::Status::Hovered, button::Status::Pressed] {
+            assert_eq!(color(status), palette.background.base.text);
+        }
+        assert!(
+            version_style(&theme, button::Status::Hovered)
+                .background
+                .is_none()
+        );
+    }
+
+    /// The tooltip is an overlay, which selectors do not reach, so this
+    /// only checks that the pointer changes what is drawn (the brighter
+    /// line and the tooltip). `MAHKU_SNAPSHOT_DIR=dir cargo test
+    /// hovering_the_version` writes `dir/version-hover-tiny-skia.png` to
+    /// look at.
+    #[test]
+    fn hovering_the_version_line_changes_what_is_drawn() {
+        use iced::{Event, Point, mouse};
+
+        let (dir, _temp) = crate::test_support::snapshot_dir();
+        for name in ["version-rest", "version-hover"] {
+            let _ = fs::remove_file(dir.join(format!("{name}-tiny-skia.png")));
+        }
+        let mut ui = simulator(empty_state(false, false));
+        let line = ui.find(crate::cli::version().as_str()).unwrap().bounds();
+        let rest = ui.snapshot(&Theme::Light).unwrap();
+        assert!(rest.matches_image(dir.join("version-rest.png")).unwrap());
+
+        ui.point_at(line.center());
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::ORIGIN,
+        })]);
+        let hover = ui.snapshot(&Theme::Light).unwrap();
+        assert!(hover.matches_image(dir.join("version-hover.png")).unwrap());
+        assert!(
+            !hover.matches_image(dir.join("version-rest.png")).unwrap(),
+            "the hover cue is drawn"
+        );
     }
 
     #[test]
@@ -911,7 +1052,7 @@ mod tests {
         let _ = fs::remove_file(dir.join("markdown-tiny-skia.png"));
         assert!(plain_text(app.markdown().unwrap().preview()).starts_with("Field notes\n"));
         let mut ui = simulator(app.view());
-        let snapshot = ui.snapshot(&iced::Theme::Light).unwrap();
+        let snapshot = ui.snapshot(&Theme::Light).unwrap();
         assert!(snapshot.matches_image(dir.join("markdown.png")).unwrap());
         assert!(dir.join("markdown-tiny-skia.png").exists());
     }
@@ -924,7 +1065,7 @@ mod tests {
         let (dir, _temp) = crate::test_support::snapshot_dir();
         let _ = fs::remove_file(dir.join("empty-tiny-skia.png"));
         let mut ui = simulator(app.view());
-        let snapshot = ui.snapshot(&iced::Theme::Light).unwrap();
+        let snapshot = ui.snapshot(&Theme::Light).unwrap();
         assert!(snapshot.matches_image(dir.join("empty.png")).unwrap());
         assert!(dir.join("empty-tiny-skia.png").exists());
     }

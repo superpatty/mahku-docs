@@ -63,7 +63,9 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
+use iced::futures::{Stream, StreamExt};
 use iced::widget::{markdown, operation, pane_grid, scrollable, text_editor};
 use iced::window::{self, Mode};
 use iced::{Element, Size, Subscription, Task, event};
@@ -230,6 +232,12 @@ pub enum Message {
     DiscardParked,
     /// Hide the notice.
     DismissNotice,
+    /// The version line on the empty screen was clicked: copy it to the
+    /// clipboard and confirm on screen.
+    CopyVersion,
+    /// The confirmation of this copy (they are numbered) has been showing
+    /// for [`COPIED_FOR`].
+    VersionCopyExpired(u64),
 
     /// Pick a folder to show in the sidebar (Ctrl+Shift+O).
     OpenFolder,
@@ -502,6 +510,10 @@ pub struct App {
     engine: Arc<dyn PdfEngine>,
     hot_exit: HotExit,
     notice: Option<String>,
+    /// The number of the version copy being confirmed on the empty screen.
+    version_copied: Option<u64>,
+    /// How many times the version was copied; numbers the confirmations.
+    version_copies: u64,
     /// A file of the current drop was already taken; the drop's other files
     /// are ignored until the next drag starts.
     drop_taken: bool,
@@ -522,6 +534,24 @@ impl fmt::Debug for App {
             .field("sidebar", &self.sidebar)
             .finish_non_exhaustive()
     }
+}
+
+/// How long the empty screen confirms that the version was copied.
+pub const COPIED_FOR: Duration = Duration::from_secs(2);
+
+/// Yields `copy` once, [`COPIED_FOR`] from now. A subscription keyed by the
+/// copy's number, so copying again restarts the wait.
+#[allow(
+    clippy::trivially_copy_pass_by_ref,
+    reason = "the signature Subscription::run_with asks for"
+)]
+fn version_copy_expiry(copy: &u64) -> impl Stream<Item = u64> + use<> {
+    expiry(*copy, COPIED_FOR)
+}
+
+/// Yields `value` once, after `delay`.
+fn expiry(value: u64, delay: Duration) -> impl Stream<Item = u64> {
+    session::ticks_every(delay).take(1).map(move |()| value)
 }
 
 /// A task that gives the Markdown editor keyboard focus, so a document
@@ -587,6 +617,8 @@ impl App {
             engine,
             hot_exit: HotExit::default(),
             notice: None,
+            version_copied: None,
+            version_copies: 0,
             drop_taken: false,
             sidebar: Sidebar::new(Arc::new(NotifyBackend)),
         };
@@ -755,6 +787,12 @@ impl App {
         self.notice.as_deref()
     }
 
+    /// Whether the empty screen is confirming that the version was copied.
+    #[must_use]
+    pub fn version_copied(&self) -> bool {
+        self.version_copied.is_some()
+    }
+
     /// How the open document's file changed on disk since its restored edits
     /// were stored, until the user decides.
     #[must_use]
@@ -888,6 +926,19 @@ impl App {
             },
             Message::CancelPending => {
                 self.pending = None;
+                Task::none()
+            }
+
+            Message::CopyVersion => {
+                self.version_copies += 1;
+                self.version_copied = Some(self.version_copies);
+                iced::clipboard::write(crate::cli::version())
+            }
+            Message::VersionCopyExpired(copy) => {
+                // A later copy has its own confirmation and its own timer.
+                if self.version_copied == Some(copy) {
+                    self.version_copied = None;
+                }
                 Task::none()
             }
 
@@ -1722,12 +1773,18 @@ impl App {
 
     /// Listens for events from outside the widget tree (keyboard shortcuts
     /// and close requests), for time passing while session changes wait
-    /// to be written, for changes in the open folder, and for the pointer
-    /// while the sidebar is being resized.
+    /// to be written, for the end of the "copied" confirmation on the empty
+    /// screen, for changes in the open folder, and for the pointer while the
+    /// sidebar is being resized.
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![event::listen_with(self.event_handler())];
         if self.hot_exit.writable() && self.hot_exit.writer.wants_ticks() {
             subscriptions.push(Subscription::run(session::ticks).map(|()| Message::SessionTick));
+        }
+        if let Some(copy) = self.version_copied {
+            subscriptions.push(
+                Subscription::run_with(copy, version_copy_expiry).map(Message::VersionCopyExpired),
+            );
         }
         if let Some(folder) = &self.sidebar.folder {
             let spec = WatchSpec {
@@ -1807,6 +1864,66 @@ mod tests {
         let path = write_file(dir.path(), "doc.md", contents);
         let (app, platform) = app_with(&options(false, Some(&path)));
         (app, platform, dir, path)
+    }
+
+    #[test]
+    fn copying_the_version_writes_it_to_the_clipboard() {
+        let mut app = app_with(&Options::default()).0;
+        assert!(!app.version_copied());
+
+        let run = drive(app.update(Message::CopyVersion), None);
+
+        assert_eq!(run.clipboard_writes, [crate::cli::version()]);
+        assert_eq!(run.messages, []);
+        assert!(app.version_copied());
+    }
+
+    #[test]
+    fn the_copied_confirmation_goes_away_when_it_expires() {
+        let mut app = app_with(&Options::default()).0;
+        let _ = send(&mut app, Message::CopyVersion);
+        let _ = send(&mut app, Message::VersionCopyExpired(1));
+        assert!(!app.version_copied());
+    }
+
+    #[test]
+    fn copying_again_outlives_the_first_confirmation() {
+        let mut app = app_with(&Options::default()).0;
+        let _ = send(&mut app, Message::CopyVersion);
+        let _ = send(&mut app, Message::CopyVersion);
+        // The first copy's timer fires while the second is still showing.
+        let _ = send(&mut app, Message::VersionCopyExpired(1));
+        assert!(app.version_copied());
+        let _ = send(&mut app, Message::VersionCopyExpired(2));
+        assert!(!app.version_copied());
+    }
+
+    #[test]
+    fn the_expiry_subscription_runs_only_while_the_copy_is_confirmed() {
+        use iced::futures::stream;
+        use iced_test::futures::subscription::into_recipes;
+
+        let mut app = app_with(&Options::default()).0;
+        let idle = into_recipes(app.subscription()).len();
+
+        let _ = send(&mut app, Message::CopyVersion);
+        let mut recipes = into_recipes(app.subscription());
+        assert_eq!(recipes.len(), idle + 1);
+        // The stream waits COPIED_FOR before it yields; it is not awaited here.
+        drop(recipes.pop().unwrap().stream(stream::empty().boxed()));
+
+        let _ = send(&mut app, Message::VersionCopyExpired(1));
+        assert_eq!(into_recipes(app.subscription()).len(), idle);
+    }
+
+    #[test]
+    fn an_expiry_yields_its_value_once() {
+        use iced::futures::executor::block_on;
+
+        let mut stream = expiry(7, Duration::from_millis(1));
+        assert_eq!(block_on(stream.next()), Some(7));
+        assert_eq!(block_on(stream.next()), None);
+        assert!(COPIED_FOR >= Duration::from_secs(1));
     }
 
     #[test]

@@ -228,7 +228,8 @@ Installed: mahku 0.1.0 (c44b77f 2026-12-11)
   hot exit.
 - **Which build is installed.** `mahku --version` prints the version, the git commit it
   was built from and that commit's date (UTC). The empty screen shows the same line
-  under the app name. `-dirty` after the commit means the build had uncommitted changes
+  under the app name; click it there to copy it to the clipboard, for a bug report.
+  `-dirty` after the commit means the build had uncommitted changes
   to tracked files. A build from a source tarball, without git, shows just the version
   (`mahku 0.1.0`).
 - **Downgrading is not supported** across a change of the hot-exit file format.
