@@ -12,6 +12,9 @@ A native desktop app for Markdown and PDF documents, written in Rust with
 Runs on Linux, macOS and Windows. Developed and tested first on Ubuntu 26.04
 (Wayland/GNOME). The app makes no network requests of its own and collects nothing.
 
+Website: [mahkudocs.com](https://mahkudocs.com). Found a bug?
+[Report it there](https://mahkudocs.com/report-a-bug).
+
 ![A folder in the sidebar, with a Markdown document open in the split view: editor in the middle, rendered preview on the right](docs/screenshots/sidebar.png)
 
 ## Contents
