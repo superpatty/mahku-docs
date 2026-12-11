@@ -64,7 +64,11 @@ what to read (`start_reads`) and drops results for another folder or an older re
 (`finish_read`). Watching goes through the `WatchBackend` trait; the app runs it in a
 subscription keyed by `WatchSpec`, and tests use the `FakeWatcher` in
 `src/test_support.rs` (`app_with` and `app_with_state` install it). The real `notify`
-backend is tested against temporary directories only. The remembered sidebar is written
+backend is tested against temporary directories only; use them as `tempfile` gives
+them, without `fs::canonicalize`, so that on macOS (where the temp dir is under the
+`/var` -> `/private/var` symlink) the tests cover a folder opened through a symlink. The
+watch thread resolves the watched directories itself (`DirAliases`) and reports each
+change under the paths the app watches, which stay as opened. The remembered sidebar is written
 by `src/workspace.rs` through the same `Store` (and lock) as hot exit, in its own file.
 
 Hot exit goes through `src/session.rs`, whose functions take the state directory as a

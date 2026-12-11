@@ -745,25 +745,17 @@ mod remembered {
     }
 }
 
-/// End to end with the real file system watcher: the app's own watch
-/// subscription, run against a temp folder, turns files created, renamed
-/// and deleted outside the app into tree updates with no user action.
-#[test]
-fn outside_changes_show_up_through_the_real_watcher() {
+/// Runs `app`'s watch subscription (the real watcher must be installed and
+/// the folders to watch expanded) and returns its messages, once it has
+/// started.
+fn start_watch(app: &App) -> std::sync::mpsc::Receiver<Message> {
     use iced::futures::{StreamExt, stream};
     use iced_test::futures::subscription::into_recipes;
-    use std::sync::mpsc;
     use std::time::Duration;
-
-    let (_dir, root) = notes();
-    let root = fs::canonicalize(&root).unwrap();
-    let (mut app, _) = app_with(&options_for(&root));
-    app.set_watcher(Arc::new(NotifyBackend));
-    let _ = send(&mut app, Message::ToggleDir(root.join("sub")));
 
     let watch = into_recipes(app.subscription()).pop().unwrap();
     let mut events = watch.stream(stream::empty().boxed());
-    let (sender, received) = mpsc::channel();
+    let (sender, received) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         while let Some(message) = iced::futures::executor::block_on(events.next()) {
             if sender.send(message).is_err() {
@@ -776,28 +768,92 @@ fn outside_changes_show_up_through_the_real_watcher() {
         started,
         Message::FolderWatch(_, WatchEvent::Started)
     ));
+    received
+}
 
-    // Applies watcher messages until `done` holds, for up to five seconds.
-    let wait_for = |app: &mut App, done: &dyn Fn(&[String]) -> bool| {
-        let end = std::time::Instant::now() + Duration::from_secs(5);
-        while !done(&rows(app)) {
-            let left = end.saturating_duration_since(std::time::Instant::now());
-            let message = received
-                .recv_timeout(left)
-                .unwrap_or_else(|_| panic!("timed out; rows: {:?}", rows(app)));
-            let _ = send(app, message);
-        }
-    };
+/// Applies watcher messages to `app` until `done` holds for its rows, for
+/// up to five seconds.
+fn apply_until(
+    app: &mut App,
+    received: &std::sync::mpsc::Receiver<Message>,
+    done: &dyn Fn(&[String]) -> bool,
+) {
+    use std::time::{Duration, Instant};
+
+    let end = Instant::now() + Duration::from_secs(5);
+    while !done(&rows(app)) {
+        let left = end.saturating_duration_since(Instant::now());
+        let message = received
+            .recv_timeout(left)
+            .unwrap_or_else(|_| panic!("timed out; rows: {:?}", rows(app)));
+        let _ = send(app, message);
+    }
+}
+
+/// End to end with the real file system watcher: the app's own watch
+/// subscription, run against a temp folder, turns files created, renamed
+/// and deleted outside the app into tree updates with no user action. The
+/// folder is used as the temp dir gives it, not resolved: on macOS that
+/// path goes through a symlink (`/var` is `/private/var`), which the
+/// watcher's events must still match.
+#[test]
+fn outside_changes_show_up_through_the_real_watcher() {
+    let (_dir, root) = notes();
+    let (mut app, _) = app_with(&options_for(&root));
+    app.set_watcher(Arc::new(NotifyBackend));
+    let _ = send(&mut app, Message::ToggleDir(root.join("sub")));
+    let received = start_watch(&app);
 
     touch(&root.join("created.md"), "x");
-    wait_for(&mut app, &|rows| rows.contains(&"created.md".to_owned()));
+    apply_until(&mut app, &received, &|rows| {
+        rows.contains(&"created.md".to_owned())
+    });
     fs::rename(root.join("created.md"), root.join("sub/moved.pdf")).unwrap();
-    wait_for(&mut app, &|rows| {
+    apply_until(&mut app, &received, &|rows| {
         rows.contains(&"  moved.pdf".to_owned()) && !rows.contains(&"created.md".to_owned())
     });
     fs::remove_file(root.join("sub/moved.pdf")).unwrap();
     fs::create_dir(root.join("new folder")).unwrap();
-    wait_for(&mut app, &|rows| {
+    apply_until(&mut app, &received, &|rows| {
         !rows.contains(&"  moved.pdf".to_owned()) && rows.contains(&"new folder".to_owned())
     });
+}
+
+/// Like [`outside_changes_show_up_through_the_real_watcher`], with the
+/// folder opened through a symlink to it, and with a symlinked subfolder
+/// (`alias`) whose target (`sub`) is expanded too: both show each change,
+/// though the two paths lead to one directory (`FSEvents` keeps one watch
+/// for it). The paths the app shows and remembers stay as opened.
+#[cfg(unix)]
+#[test]
+fn outside_changes_show_up_in_a_folder_opened_through_a_symlink() {
+    let (dir, real) = notes();
+    std::os::unix::fs::symlink("sub", real.join("alias")).unwrap();
+    let root = dir.path().join("link to notes");
+    std::os::unix::fs::symlink(&real, &root).unwrap();
+    let (mut app, _) = app_with(&options_for(&root));
+    app.set_watcher(Arc::new(NotifyBackend));
+    let _ = send(&mut app, Message::ToggleDir(root.join("sub")));
+    let _ = send(&mut app, Message::ToggleDir(root.join("alias")));
+    assert_eq!(
+        app.folder().unwrap().watched_dirs(),
+        vec![root.clone(), root.join("alias"), root.join("sub")]
+    );
+    let received = start_watch(&app);
+    let count = |rows: &[String], row: &str| rows.iter().filter(|r| *r == row).count();
+
+    touch(&root.join("created.md"), "x");
+    apply_until(&mut app, &received, &|rows| {
+        rows.contains(&"created.md".to_owned())
+    });
+    fs::rename(root.join("created.md"), root.join("sub/moved.pdf")).unwrap();
+    apply_until(&mut app, &received, &|rows| {
+        count(rows, "  moved.pdf") == 2 && !rows.contains(&"created.md".to_owned())
+    });
+    fs::remove_file(root.join("alias/moved.pdf")).unwrap();
+    apply_until(&mut app, &received, &|rows| count(rows, "  moved.pdf") == 0);
+
+    let folder = app.folder().unwrap();
+    assert_eq!(folder.root(), root);
+    assert!(folder.expanded().any(|path| path == root.join("alias")));
 }

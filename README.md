@@ -115,8 +115,10 @@ document, on every screen.
   collapsed folder is read or watched. A folder that cannot be read shows the error in
   its place.
 - **Symlinks.** Symlinked files and folders are listed like the real thing (broken links
-  are not). A symlinked folder that points back to a folder above it would repeat the
-  tree forever, so it is listed with "(link to a parent folder)" and does not expand.
+  are not), and symlinked folders get live updates too, as does a folder opened through
+  a symlink; paths are shown and remembered as opened, not resolved. A symlinked folder
+  that points back to a folder above it would repeat the tree forever, so it is listed
+  with "(link to a parent folder)" and does not expand.
 - **Remembered.** The open folder, its expanded subfolders, and the sidebar's collapsed
   state and width come back at the next start, also when a document is given on the
   command line. A folder on the command line replaces the remembered one. If the remembered folder no longer exists, the app starts without it
@@ -451,7 +453,7 @@ scripts/coverage.sh          # fails under 95% line coverage
 ```
 
 Tests run headless; no display server is needed, and they never touch your real state
-directory (hot-exit tests use temporary directories). One test watches a temporary folder
+directory (hot-exit tests use temporary directories). A few tests watch temporary folders
 with the real file system watcher. See
 [CONTRIBUTING.md](CONTRIBUTING.md) for the code layout and the coverage rules, and
 [CHANGELOG.md](CHANGELOG.md) for what changed.

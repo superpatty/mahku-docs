@@ -22,12 +22,28 @@
 //! If watching cannot start (for example, the inotify watch limit is
 //! reached), the stream reports [`WatchEvent::Failed`] and ends; the sidebar
 //! says so and offers Refresh.
+//!
+//! # Paths in events
+//!
+//! The app knows each directory by the path it was opened as, which may go
+//! through symlinks (`/tmp/notes` on macOS is `/private/tmp/notes`; a
+//! symlinked subfolder). `notify` 9 reports events under the path each
+//! directory was watched as on every platform: inotify and
+//! `ReadDirectoryChangesW` name the watched path, and its `FSEvents` backend,
+//! which sees resolved paths, maps them back. One case is left: `FSEvents`
+//! keeps one watch per resolved directory, so of two watched paths that lead
+//! to the same directory (a symlinked subfolder whose target is also on
+//! screen) only the last one gets events. So the watch thread resolves every
+//! watched directory when it starts ([`DirAliases`]) and reports a change to
+//! any name of a directory under every path it is watched as. A directory
+//! that cannot be resolved (it just vanished) is known by its own path only.
 
 use std::any::Any;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt;
+use std::fs;
 use std::hash::{Hash, Hasher};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -137,12 +153,70 @@ pub fn raw_event(event: notify::Result<notify::Event>) -> Option<RawEvent> {
     }
 }
 
+/// The watched directories by what they resolve to, so that an event that
+/// names a directory one way can be reported under every path the
+/// directory is watched as (see the module documentation).
+#[derive(Debug, Default)]
+pub struct DirAliases {
+    /// Every watched path and every resolved path, to its group.
+    groups: HashMap<PathBuf, usize>,
+    /// The watched paths of each group: those that lead to one directory.
+    members: Vec<Vec<PathBuf>>,
+}
+
+impl DirAliases {
+    /// Resolves each of `dirs` with [`fs::canonicalize`] (blocking: call it
+    /// off the UI thread). A directory that cannot be resolved is known by
+    /// its own path only.
+    #[must_use]
+    pub fn resolve(dirs: &[PathBuf]) -> Self {
+        Self::new(
+            dirs.iter()
+                .map(|dir| (dir.clone(), fs::canonicalize(dir).ok())),
+        )
+    }
+
+    /// From watched directories and what they resolve to, if known.
+    pub fn new(dirs: impl IntoIterator<Item = (PathBuf, Option<PathBuf>)>) -> Self {
+        let mut aliases = Self::default();
+        for (dir, resolved) in dirs {
+            let key = resolved.unwrap_or_else(|| dir.clone());
+            let found = aliases
+                .groups
+                .get(&key)
+                .or_else(|| aliases.groups.get(&dir));
+            let group = if let Some(&group) = found {
+                group
+            } else {
+                aliases.members.push(Vec::new());
+                aliases.members.len() - 1
+            };
+            if !aliases.members[group].contains(&dir) {
+                aliases.members[group].push(dir.clone());
+            }
+            aliases.groups.entry(key).or_insert(group);
+            aliases.groups.entry(dir).or_insert(group);
+        }
+        aliases
+    }
+
+    /// The watched paths of the directory that `path` names, as watched or
+    /// resolved; empty if it names no watched directory.
+    #[must_use]
+    pub fn of(&self, path: &Path) -> &[PathBuf] {
+        self.groups
+            .get(path)
+            .map_or(&[], |&group| self.members[group].as_slice())
+    }
+}
+
 /// Debounced changes: the directories whose listing may have changed.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changes {
     /// Directories to read again: for every event path, the path itself
-    /// (in case it is a watched directory) and its parent. The application
-    /// ignores those it has not read.
+    /// (in case it is a watched directory) and its parent, each also under
+    /// every path its directory is watched as ([`DirAliases`]). The
+    /// application ignores those it has not read.
     pub dirs: Vec<PathBuf>,
     /// Everything may have changed: read every directory again.
     pub everything: bool,
@@ -162,6 +236,7 @@ pub enum WatchEvent {
 /// Collects raw events and decides when to report them.
 #[derive(Debug, Default)]
 pub struct Debounce {
+    aliases: DirAliases,
     dirs: BTreeSet<PathBuf>,
     everything: bool,
     first: Option<Instant>,
@@ -169,21 +244,38 @@ pub struct Debounce {
 }
 
 impl Debounce {
+    /// A debounce that reports the directories in events under the paths
+    /// they are watched as, using `aliases`. ([`Debounce::default`] reports
+    /// paths as they come.)
+    #[must_use]
+    pub fn new(aliases: DirAliases) -> Self {
+        Self {
+            aliases,
+            ..Self::default()
+        }
+    }
+
     /// Records `event`, which arrived at `now`.
     pub fn add(&mut self, now: Instant, event: RawEvent) {
         match event {
             RawEvent::Paths(paths) => {
                 for path in paths {
                     if let Some(parent) = path.parent() {
-                        self.dirs.insert(parent.to_owned());
+                        self.insert(parent);
                     }
-                    self.dirs.insert(path);
+                    self.insert(&path);
                 }
             }
             RawEvent::Rescan => self.everything = true,
         }
         self.first.get_or_insert(now);
         self.last = Some(now);
+    }
+
+    /// Records `dir` and the paths its directory is watched as.
+    fn insert(&mut self, dir: &Path) {
+        self.dirs.extend(self.aliases.of(dir).iter().cloned());
+        self.dirs.insert(dir.to_owned());
     }
 
     /// When the collected events are due, if there are any.
@@ -199,14 +291,14 @@ impl Debounce {
         self.deadline().is_some_and(|deadline| now >= deadline)
     }
 
-    /// Takes the collected changes, starting over.
+    /// Takes the collected changes, starting over (with the same aliases).
     pub fn take(&mut self) -> Changes {
-        let changes = Changes {
+        self.first = None;
+        self.last = None;
+        Changes {
             dirs: std::mem::take(&mut self.dirs).into_iter().collect(),
-            everything: self.everything,
-        };
-        *self = Self::default();
-        changes
+            everything: std::mem::take(&mut self.everything),
+        }
     }
 }
 
@@ -279,10 +371,11 @@ fn run(
             return;
         }
     };
+    // Resolved here, on the watch thread, once per watch.
+    let mut debounce = Debounce::new(DirAliases::resolve(dirs));
     if block_on(out.send((folder, WatchEvent::Started))).is_err() {
         return;
     }
-    let mut debounce = Debounce::default();
     loop {
         let wait = debounce.deadline().map_or(IDLE_CHECK, |deadline| {
             deadline.saturating_duration_since(Instant::now())
@@ -398,6 +491,88 @@ mod tests {
         assert_eq!(debounce.take().dirs, vec![PathBuf::from("/")]);
     }
 
+    #[test]
+    fn aliases_name_every_watched_path_of_a_directory() {
+        let p = PathBuf::from;
+        let aliases = DirAliases::new([
+            // A root opened through a symlink, as on macOS.
+            (p("/tmp/x"), Some(p("/private/tmp/x"))),
+            // A subfolder and a symlink to it, both watched (twice, even).
+            (p("/tmp/x/real"), Some(p("/private/tmp/x/real"))),
+            (p("/tmp/x/link"), Some(p("/private/tmp/x/real"))),
+            (p("/tmp/x/link"), Some(p("/private/tmp/x/real"))),
+            // Vanished before it could be resolved.
+            (p("/tmp/x/gone"), None),
+            // Already resolved, and a later path that resolves to it.
+            (p("/r"), None),
+            (p("/s"), Some(p("/r"))),
+            // Resolved differently twice (it was replaced meanwhile).
+            (p("/t"), Some(p("/t1"))),
+            (p("/t"), Some(p("/t2"))),
+        ]);
+        let of = |path: &str| aliases.of(Path::new(path)).to_vec();
+        assert_eq!(of("/tmp/x"), [p("/tmp/x")]);
+        assert_eq!(of("/private/tmp/x"), [p("/tmp/x")]);
+        let both = [p("/tmp/x/real"), p("/tmp/x/link")];
+        assert_eq!(of("/tmp/x/real"), both);
+        assert_eq!(of("/tmp/x/link"), both);
+        assert_eq!(of("/private/tmp/x/real"), both);
+        assert_eq!(of("/tmp/x/gone"), [p("/tmp/x/gone")]);
+        assert_eq!(of("/s"), [p("/r"), p("/s")]);
+        assert_eq!(of("/t2"), [p("/t")]);
+        assert_eq!(of("/tmp/x/real/a.md"), Vec::<PathBuf>::new());
+        assert_eq!(of("/elsewhere"), Vec::<PathBuf>::new());
+    }
+
+    #[test]
+    fn events_are_reported_under_the_watched_paths() {
+        let p = PathBuf::from;
+        let mut debounce = Debounce::new(DirAliases::new([
+            (p("/tmp/x"), Some(p("/private/tmp/x"))),
+            (p("/tmp/x/real"), Some(p("/private/tmp/x/real"))),
+            (p("/tmp/x/link"), Some(p("/private/tmp/x/real"))),
+        ]));
+        let now = Instant::now();
+        // A resolved path, and a path under one of two links to a folder.
+        debounce.add(now, RawEvent::Paths(vec![p("/private/tmp/x/a.md")]));
+        debounce.add(now, RawEvent::Paths(vec![p("/tmp/x/link/b.md")]));
+        assert_eq!(
+            debounce.take().dirs,
+            vec![
+                p("/private/tmp/x"),
+                p("/private/tmp/x/a.md"),
+                p("/tmp/x"),
+                p("/tmp/x/link"),
+                p("/tmp/x/link/b.md"),
+                p("/tmp/x/real"),
+            ]
+        );
+        // The aliases outlive a report. A watched folder itself removed:
+        debounce.add(now, RawEvent::Paths(vec![p("/private/tmp/x/real")]));
+        assert_eq!(
+            debounce.take().dirs,
+            vec![
+                p("/private/tmp/x"),
+                p("/private/tmp/x/real"),
+                p("/tmp/x"),
+                p("/tmp/x/link"),
+                p("/tmp/x/real"),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolving_knows_present_and_vanished_dirs() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_owned();
+        let gone = root.join("gone");
+        let aliases = DirAliases::resolve(&[root.clone(), gone.clone()]);
+        let resolved = fs::canonicalize(&root).unwrap();
+        assert_eq!(aliases.of(&resolved), std::slice::from_ref(&root));
+        assert_eq!(aliases.of(&root), std::slice::from_ref(&root));
+        assert_eq!(aliases.of(&gone), std::slice::from_ref(&gone));
+    }
+
     fn spec(backend: Arc<dyn WatchBackend>, dirs: Vec<PathBuf>) -> WatchSpec {
         WatchSpec {
             backend: Backend(backend),
@@ -464,6 +639,33 @@ mod tests {
         fake.wait_until_released();
     }
 
+    /// A backend that reports resolved paths for a folder watched through
+    /// a symlink: the stream reports them under the watched paths.
+    #[cfg(unix)]
+    #[test]
+    fn the_stream_maps_resolved_paths_to_a_symlinked_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let resolved = fs::canonicalize(&real).unwrap();
+
+        let fake = Arc::new(FakeWatcher::default());
+        let mut stream = watch_stream(&spec(fake.clone(), vec![link.clone(), link.join("sub")]));
+        fake.wait_until_watching(1);
+        let (_, started) = next_within(&mut stream, Duration::from_secs(5)).expect("event");
+        assert_eq!(started, WatchEvent::Started);
+
+        fake.emit(RawEvent::Paths(vec![resolved.join("sub").join("a.md")]));
+        let (_, event) = next_within(&mut stream, Duration::from_secs(5)).expect("event");
+        let WatchEvent::Changed(changes) = event else {
+            panic!("changes expected, got {event:?}");
+        };
+        assert!(changes.dirs.contains(&link.join("sub")), "{changes:?}");
+        assert!(!changes.dirs.contains(&link), "{changes:?}");
+    }
+
     #[test]
     fn a_watch_that_cannot_start_reports_it() {
         let fake = Arc::new(FakeWatcher::default());
@@ -502,11 +704,13 @@ mod tests {
     /// The real backend against a temporary directory: creating, renaming
     /// and deleting a file are each reported, debounced, within a couple of
     /// seconds. Files are created until the first event arrives, so the test
-    /// does not depend on how fast the watch thread starts.
+    /// does not depend on how fast the watch thread starts. The directory is
+    /// used as the temp dir gives it, not resolved: on macOS it goes through
+    /// a symlink (`/var` is `/private/var`).
     #[test]
     fn the_real_watcher_reports_changes_in_a_temp_dir() {
         let dir = tempfile::tempdir().unwrap();
-        let root = fs::canonicalize(dir.path()).unwrap();
+        let root = dir.path().to_owned();
         fs::create_dir(root.join("sub")).unwrap();
         let spec = spec(
             Arc::new(NotifyBackend),
@@ -553,6 +757,75 @@ mod tests {
             changes.everything || changes.dirs.contains(&root.join("sub")),
             "{changes:?}"
         );
+    }
+
+    /// Collects changes from `stream` until every one of `dirs` has been
+    /// reported (or everything was), for up to `wait`.
+    #[cfg(unix)]
+    fn changes_until(
+        stream: &mut async_mpsc::Receiver<(FolderId, WatchEvent)>,
+        dirs: &[PathBuf],
+        wait: Duration,
+    ) {
+        let end = Instant::now() + wait;
+        let mut seen = BTreeSet::new();
+        while !dirs.iter().all(|dir| seen.contains(dir)) {
+            let left = end.saturating_duration_since(Instant::now());
+            match next_within(stream, left) {
+                Some((_, WatchEvent::Changed(changes))) if changes.everything => return,
+                Some((_, WatchEvent::Changed(changes))) => seen.extend(changes.dirs),
+                other => panic!("waiting for {dirs:?}, saw {seen:?}, then {other:?}"),
+            }
+        }
+    }
+
+    /// The real backend on a folder watched through a symlink to it, with a
+    /// symlinked subfolder (`alias`) whose target (`sub`) is watched too:
+    /// a change in the shared directory is reported under both paths.
+    /// `FSEvents` keeps one watch per resolved directory and reports its
+    /// events under the path watched last, so on macOS `alias` (watched
+    /// before `sub`) is only reported through [`DirAliases`].
+    #[cfg(unix)]
+    #[test]
+    fn the_real_watcher_reports_changes_through_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        fs::create_dir_all(real.join("sub")).unwrap();
+        std::os::unix::fs::symlink("sub", real.join("alias")).unwrap();
+        let root = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &root).unwrap();
+        let (alias, sub) = (root.join("alias"), root.join("sub"));
+        let spec = spec(
+            Arc::new(NotifyBackend),
+            vec![root.clone(), alias.clone(), sub.clone()],
+        );
+        let mut stream = watch_stream(&spec);
+        let started = next_within(&mut stream, Duration::from_secs(5)).map(|(_, event)| event);
+        assert_eq!(started, Some(WatchEvent::Started));
+
+        let mut created = None;
+        for n in 0..20 {
+            let path = root.join(format!("new-{n}.md"));
+            fs::write(&path, "x").unwrap();
+            if let Some((_, event)) = next_within(&mut stream, Duration::from_millis(500)) {
+                created = Some((path, event));
+                break;
+            }
+        }
+        let (path, event) = created.expect("a create event within 10 seconds");
+        let WatchEvent::Changed(changes) = event else {
+            panic!("changes expected, got {event:?}");
+        };
+        assert!(
+            changes.everything || changes.dirs.contains(&root),
+            "{changes:?}"
+        );
+
+        let wait = Duration::from_secs(3);
+        fs::rename(&path, sub.join("renamed.md")).unwrap();
+        changes_until(&mut stream, &[alias.clone(), sub.clone()], wait);
+        fs::remove_file(alias.join("renamed.md")).unwrap();
+        changes_until(&mut stream, &[alias, sub], wait);
     }
 
     #[test]

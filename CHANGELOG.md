@@ -67,6 +67,12 @@ First version. Nothing has been published yet.
 
 ### Fixed
 
+- Folder sidebar live updates through symlinks: when two folders on screen are the same
+  directory (a symlinked subfolder and its target, both expanded), a change there now
+  refreshes both. On macOS only the last one watched refreshed before, because
+  `FSEvents` keeps one watch per resolved directory. A folder opened through a symlink
+  (such as `/tmp` or `/var` on macOS) was already matched; tests now cover it on Linux
+  and macOS instead of resolving the temp folder first.
 - Percent-encoded file links in the preview open the right file: `[x](my%20notes.md)`
   opens `my notes.md`, and `%23` and `%3F` are a `#` and `?` in the file name (a plain
   `#section` or `?query` is still cut off first). Malformed escapes such as `%zz` and
