@@ -437,18 +437,14 @@ fn preview_pane(doc: &MarkdownDoc) -> Element<'_, Message> {
 /// The version line of the empty screen: which build this is, as
 /// `mahku --version` prints it. It reads as small secondary text, brighter
 /// under the pointer; a click copies it (the tooltip says so) and
-/// `copied` swaps it for a confirmation of the same height.
+/// `copied` swaps it for a confirmation of the same height, without the
+/// tooltip: "Click to copy" beside "Copied to clipboard" reads wrong.
 fn version_line<'a>(copied: bool) -> Element<'a, Message> {
-    let label = if copied {
-        text(VERSION_COPIED)
-    } else {
-        text(crate::cli::version())
-    };
+    if copied {
+        return version_button(VERSION_COPIED).into();
+    }
     tooltip(
-        button(label.size(11))
-            .padding(0)
-            .style(version_style)
-            .on_press(Message::CopyVersion),
+        version_button(crate::cli::version()),
         container(text(COPY_VERSION).size(11))
             .padding([2, 6])
             .style(container::rounded_box),
@@ -456,6 +452,14 @@ fn version_line<'a>(copied: bool) -> Element<'a, Message> {
         tooltip::Position::Right,
     )
     .into()
+}
+
+/// The clickable text of the [`version_line`], without its tooltip.
+fn version_button<'a>(label: impl text::IntoFragment<'a>) -> button::Button<'a, Message> {
+    button(text(label).size(11))
+        .padding(0)
+        .style(version_style)
+        .on_press(Message::CopyVersion)
 }
 
 /// Secondary text, like the app name above it; the normal text color under
@@ -720,6 +724,52 @@ mod tests {
             !hover.matches_image(dir.join("version-rest.png")).unwrap(),
             "the hover cue is drawn"
         );
+    }
+
+    /// What is drawn with the pointer on `label` in `element`, compared
+    /// with (or, first, written to) the snapshot `name`.
+    fn hovered_matches(element: Element<'_, Message>, label: &str, name: &Path) -> bool {
+        use iced::{Event, Point, mouse};
+
+        let mut ui = simulator(element);
+        let line = ui.find(label).unwrap().bounds();
+        ui.point_at(line.center());
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::ORIGIN,
+        })]);
+        let hover = ui.snapshot(&Theme::Light).unwrap();
+        hover.matches_image(name).unwrap()
+    }
+
+    #[test]
+    fn the_tooltip_hides_while_the_line_says_copied() {
+        let (dir, _temp) = crate::test_support::snapshot_dir();
+        for name in ["bare-copied", "bare-version"] {
+            let _ = fs::remove_file(dir.join(format!("{name}-tiny-skia.png")));
+        }
+        let (copied, bare) = (dir.join("bare-copied.png"), dir.join("bare-version.png"));
+        let version = crate::cli::version();
+
+        // The confirmation under the pointer is the bare line: no tooltip.
+        assert!(hovered_matches(
+            version_button(VERSION_COPIED).into(),
+            VERSION_COPIED,
+            &copied
+        ));
+        assert!(hovered_matches(version_line(true), VERSION_COPIED, &copied));
+
+        // The version under the pointer is more than the bare line: the
+        // tooltip is drawn beside it.
+        assert!(hovered_matches(
+            version_button(version.as_str()).into(),
+            version.as_str(),
+            &bare
+        ));
+        assert!(!hovered_matches(
+            version_line(false),
+            version.as_str(),
+            &bare
+        ));
     }
 
     #[test]
