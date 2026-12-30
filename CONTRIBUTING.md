@@ -37,7 +37,9 @@ else lives in the library so it can be tested without a display.
 | `src/app/plain_text_tests.rs` | Tests of plain text documents in `App` (what opens as plain text, editing, saving, hot exit) |
 | `src/app/unsupported_tests.rs` | Tests of files the app cannot open, through the real view: the sidebar's mark, the double click, the dialog and handing the file to the default application |
 | `src/app/about_tests.rs` | Tests of the About page, through the real view: the link on the empty screen, what the page says (checked against the README and `Cargo.toml`), its links, the ways back, and that it is not kept by hot exit |
+| `src/app/editor_focus_tests.rs` | Tests, through the real view, that the editor has the keyboard after a document is created or opened and keeps it when the view mode, the sidebar or a bar changes the view; and that it does not take it from the zoom field or the dialog |
 | `src/view.rs` | Rendering: toolbar, prompts, empty screen, editor/preview split, placeholders, where the sidebar goes, the "open with the default application?" dialog |
+| `src/settled.rs` | `Settled`: wraps the split view's `pane_grid` so its panes keep their widget state from the first frame (iced 0.14 replaces it on the second) |
 | `src/about.rs` | The About page: its text, its links (license, source repository and website come from `Cargo.toml`) and its rendering |
 | `src/sidebar.rs` | Rendering of the folder sidebar: header, tree rows (documents, and files the app cannot open with their mark, tooltip and double click), notes, the resize handle and its drag events |
 | `src/folder.rs` | The open folder's tree: lazy directory reads (`read_dir`), what each file is listed as, sorting, hidden names, symlink loops, expanded folders, stale-read checks |
@@ -63,6 +65,14 @@ logic testable, and the tests in `src/test_support.rs` show how to drive a task 
 fake window. Dialogs, links and files opened in other applications go through the
 `Platform` trait; tests use the `FakePlatform` in `src/test_support.rs`, which records
 the request and starts nothing, and file I/O is tested against temp files.
+
+iced keeps a widget's state (keyboard focus, scroll position) by the widget's place in
+the view's tree, and a widget that moves starts over. `view::view` therefore keeps the
+document in the same place whatever else shows: the bars above it have a column of their
+own, the sidebar's places are always taken, and a text document is always in the pane
+grid, where the view mode only picks the maximized pane (`App::sync_panes`). Keep it
+that way when adding something that comes and goes; `src/app/editor_focus_tests.rs`
+fails if the editor moves.
 
 The folder sidebar reads directories with `folder::read_dir` in tasks; `Folder` decides
 what to read (`start_reads`) and drops results for another folder or an older read

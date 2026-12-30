@@ -20,7 +20,9 @@ name = "mahku"
 path = "src/main.rs"
 
 [dependencies]
-iced = { version = "0.14", features = ["markdown", "highlighter", "image-without-codecs"] }
+# `advanced` only opens iced's widget API (no extra code or dependency): the
+# pane grid of the split view is wrapped in a widget of ours (src/settled.rs).
+iced = { version = "0.14", features = ["advanced", "markdown", "highlighter", "image-without-codecs"] }
 # Watches the folder in the sidebar (inotify, FSEvents, ReadDirectoryChangesW).
 # CC0-1.0; its dependency tree is permissive (see THIRD-PARTY-NOTICES.md).
 notify = "9"

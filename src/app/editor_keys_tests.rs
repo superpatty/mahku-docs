@@ -46,7 +46,6 @@ fn editing_as(name: &str, text: &str) -> (Harness, Arc<FakePlatform>) {
         PathBuf::from("/notes").join(name),
         Ok(text.to_owned()),
     ));
-    ui.focus(view::EDITOR_ID);
     assert_eq!(caret(&ui), (0, 0));
     (ui, platform)
 }
@@ -792,7 +791,6 @@ fn application_shortcuts_still_work_while_the_editor_has_focus() {
     });
     let mut ui = Harness::new(app);
     ui.send(Message::Loaded(path.clone(), Ok("old".to_owned())));
-    ui.focus(view::EDITOR_ID);
     let _ = ui.typewrite("new ");
     assert!(ui.app.is_dirty());
 
@@ -842,11 +840,11 @@ fn application_shortcuts_still_work_while_the_editor_has_focus() {
     let _ = ui.typewrite("x");
     assert_eq!(text(&ui), "old");
 
-    // The view mode, with or without the focus.
+    // The view mode, without the focus (Esc let go of it) and with it (a
+    // mode that shows the editor gives it the keyboard).
     assert_eq!(ui.app.view_mode(), ViewMode::Split);
     let _ = chord(&mut ui, "e", COMMAND);
     assert_eq!(ui.app.view_mode(), ViewMode::Editor);
-    ui.focus(view::EDITOR_ID);
     let _ = chord(&mut ui, "e", COMMAND);
     assert_eq!(ui.app.view_mode(), ViewMode::Preview);
     assert_eq!(text(&ui), "old");
@@ -915,7 +913,6 @@ fn undo_reaches_the_hot_exit_session() {
     let (app, _) = app_with_state(&options, state.path());
     let mut ui = Harness::new(app);
     ui.send(Message::New);
-    ui.focus(view::EDITOR_ID);
     let _ = ui.typewrite("kept draft");
     let _ = chord(&mut ui, "z", COMMAND);
     assert_eq!(text(&ui), "kept ");

@@ -22,6 +22,7 @@ pub mod pdfium_engine;
 pub mod platform;
 pub mod preview;
 pub mod session;
+pub mod settled;
 pub mod shortcuts;
 pub mod sidebar;
 pub mod version;

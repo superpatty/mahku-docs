@@ -638,12 +638,6 @@ fn expiry(value: u64, delay: Duration) -> impl Stream<Item = u64> {
     session::ticks_every(delay).take(1).map(move |()| value)
 }
 
-/// A task that gives the Markdown editor keyboard focus, so a document
-/// that was just opened or created can be typed into right away.
-fn focus_editor() -> Task<Message> {
-    operation::focus(view::EDITOR_ID)
-}
-
 /// A function that maps runtime events to messages, as
 /// [`event::listen_with`] takes it.
 pub type EventHandler = fn(iced::Event, event::Status, window::Id) -> Option<Message>;
@@ -931,6 +925,7 @@ impl App {
     /// including a write of the hot-exit session when one is due.
     pub fn update(&mut self, message: Message) -> Task<Message> {
         let task = self.handle(message);
+        self.sync_panes();
         let writes: Vec<Task<Message>> = [self.session_write(), self.folder_write()]
             .into_iter()
             .flatten()
@@ -1329,12 +1324,65 @@ impl App {
         ))
     }
 
+    /// Shows the panes of `mode`. The editor gets the keyboard if the mode
+    /// shows it: a click on a view-mode button took its focus, and coming
+    /// back from the preview alone it had none to keep.
     fn set_view_mode(&mut self, mode: ViewMode) -> Task<Message> {
         self.view_mode = mode;
         if self.is_dirty() {
             self.session_changed(false);
         }
-        Task::none()
+        self.focus_editor()
+    }
+
+    /// The pane that has the document area to itself, if one does: the
+    /// editor or the preview in the view modes that show one of them, and
+    /// the editor of a plain text document, which has no preview.
+    fn lone_pane(&self) -> Option<Pane> {
+        let plain_text = self.markdown().is_some_and(|doc| !doc.is_markdown());
+        match self.view_mode {
+            _ if plain_text => Some(Pane::Editor),
+            ViewMode::Split => None,
+            ViewMode::Editor => Some(Pane::Editor),
+            ViewMode::Preview => Some(Pane::Preview),
+        }
+    }
+
+    /// Brings the pane grid in line with the document and the view mode:
+    /// a pane that is shown alone is the grid's maximized pane. The view
+    /// always shows a text document in the grid, so the editor stays where
+    /// it is in the widget tree, and keeps its state (the keyboard focus),
+    /// when the view mode changes.
+    fn sync_panes(&mut self) {
+        let lone = self.lone_pane();
+        let pane = self
+            .panes
+            .iter()
+            .find_map(|(pane, kind)| (Some(*kind) == lone).then_some(*pane));
+        if self.panes.maximized() != pane {
+            match pane {
+                Some(pane) => self.panes.maximize(pane),
+                None => self.panes.restore(),
+            }
+        }
+    }
+
+    /// Whether the editor is on screen: a text document is open, and not
+    /// behind its preview.
+    fn editor_shown(&self) -> bool {
+        self.markdown().is_some() && self.lone_pane() != Some(Pane::Preview)
+    }
+
+    /// A task that gives the editor the keyboard, so a document that was
+    /// just opened or created can be typed into right away. Nothing while
+    /// the editor is not on screen, or while the dialog asks about a file:
+    /// the dialog has the window to itself.
+    fn focus_editor(&self) -> Task<Message> {
+        if self.editor_shown() && self.asking_to_open.is_none() {
+            operation::focus(view::EDITOR_ID)
+        } else {
+            Task::none()
+        }
     }
 
     /// The hot-exit part of [`App::update`].
@@ -1443,7 +1491,7 @@ impl App {
             kind,
             baseline: stored.baseline,
         });
-        focus_editor()
+        self.focus_editor()
     }
 
     fn session_written(&mut self, seq: u64, result: Result<(), String>) -> Task<Message> {
@@ -1588,7 +1636,7 @@ impl App {
                     path, text,
                 ))));
                 self.error = None;
-                focus_editor()
+                self.focus_editor()
             }
             Err(error) => {
                 self.error = Some(format!("Could not open {}: {error}", path.display()));
@@ -1820,7 +1868,7 @@ impl App {
             PendingAction::New => {
                 self.set_screen(Screen::Markdown(Box::new(MarkdownDoc::untitled())));
                 self.error = None;
-                focus_editor()
+                self.focus_editor()
             }
             PendingAction::Open => {
                 Task::perform(self.platform.pick_file_to_open(), Message::OpenPathPicked)
@@ -2004,6 +2052,9 @@ mod about_tests;
 
 #[cfg(test)]
 mod editor_keys_tests;
+
+#[cfg(test)]
+mod editor_focus_tests;
 
 #[cfg(test)]
 #[allow(

@@ -564,6 +564,18 @@ pub fn key_press(key: impl Into<Key>, modifiers: Modifiers) -> Event {
     })
 }
 
+/// The simulator's renderer: the backend from `ICED_TEST_BACKEND`
+/// (tiny-skia, see .cargo/config.toml), never a GPU by accident.
+pub fn headless_renderer() -> iced::Renderer {
+    let backend = std::env::var("ICED_TEST_BACKEND").unwrap_or_else(|_| "tiny-skia".to_owned());
+    block_on(iced::Renderer::new(
+        Font::with_name("Fira Sans"),
+        Pixels(16.0),
+        Some(&backend),
+    ))
+    .expect("a headless renderer")
+}
+
 /// Drives an app through its real view, like the runtime does and unlike
 /// the one-shot `iced_test` simulator: widget state (such as focus) survives
 /// between frames, the view is rebuilt after every message, widget
@@ -594,25 +606,36 @@ impl Harness {
     pub const SIZE: Size = Size::new(1024.0, 768.0);
 
     pub fn new(app: App) -> Self {
-        // The simulator's renderer: the backend from `ICED_TEST_BACKEND`
-        // (tiny-skia, see .cargo/config.toml), never a GPU by accident.
-        let backend = std::env::var("ICED_TEST_BACKEND").unwrap_or_else(|_| "tiny-skia".to_owned());
-        let renderer = block_on(iced::Renderer::new(
-            Font::with_name("Fira Sans"),
-            Pixels(16.0),
-            Some(&backend),
-        ))
-        .expect("a headless renderer");
         Self {
             app,
             sent: Vec::new(),
             clipboard: Vec::new(),
             clipboard_text: None,
-            renderer,
+            renderer: headless_renderer(),
             cache: Some(user_interface::Cache::default()),
             cursor: mouse::Cursor::Unavailable,
             window: window::Id::unique(),
         }
+    }
+
+    /// An app on a fake desktop, started with `options` and shown from the
+    /// start: unlike [`app_with`], the startup task runs with the view in
+    /// place, so its widget operations (focusing the editor) are applied.
+    /// With `state`, hot exit is on and keeps its session there.
+    pub fn start(options: &Options, state: Option<&Path>) -> (Self, Arc<FakePlatform>) {
+        let platform = Arc::new(FakePlatform::default());
+        let (mut app, task) = App::with_services(
+            options,
+            platform.clone(),
+            Arc::new(FakeEngine::default()),
+            state.map(Path::to_owned),
+        );
+        app.set_watcher(Arc::new(FakeWatcher::default()));
+        let mut ui = Self::new(app);
+        // The first frame, as the runtime builds it when the window opens.
+        ui.with_ui(|_, _| ());
+        ui.run(task);
+        (ui, platform)
     }
 
     fn with_ui<T>(
@@ -658,6 +681,15 @@ impl Harness {
     pub fn click_at(&mut self, position: Point) -> Vec<event::Status> {
         self.cursor = mouse::Cursor::Available(position);
         self.simulate(iced_test::simulator::click())
+    }
+
+    /// Points at `position` and turns the wheel by `lines` (down if
+    /// positive, as the editor counts them).
+    pub fn scroll_at(&mut self, position: Point, lines: f32) -> Vec<event::Status> {
+        self.cursor = mouse::Cursor::Available(position);
+        self.simulate([Event::Mouse(mouse::Event::WheelScrolled {
+            delta: mouse::ScrollDelta::Lines { x: 0.0, y: -lines },
+        })])
     }
 
     /// Types `text` one key at a time.
@@ -710,18 +742,16 @@ impl Harness {
         statuses
     }
 
-    /// Gives the widget `id` keyboard focus, as a focus task does.
-    pub fn focus(&mut self, id: &'static str) {
-        // A frame first: on its second frame a pane grid replaces the state
-        // of its panes, and the focus of a widget in them with it.
-        self.with_ui(|_, _| ());
-        self.operate(Box::new(widget::operation::focusable::focus(id.into())));
-    }
-
     /// Applies `message` and runs its tasks to completion.
     pub fn send(&mut self, message: Message) {
         self.sent.push(message.clone());
         let task = self.app.update(message);
+        self.run(task);
+    }
+
+    /// Runs `task` to completion as the runtime does: its widget operations
+    /// are applied to the view, and its messages go to the app.
+    pub fn run(&mut self, task: Task<Message>) {
         let Some(mut stream) = task::into_stream(task) else {
             return;
         };

@@ -114,6 +114,22 @@ First version. Nothing has been published yet.
   escapes that do not decode to UTF-8 are taken literally, `+` stays `+`, and a link
   that would decode to a NUL character does nothing. URLs with a scheme, `file:`
   included, are passed to the browser or opener unchanged.
+- The editor keeps the keyboard. A Markdown document that was just created or opened
+  (New, the Open dialog, a click in the sidebar, the command line, a dropped file, the
+  document restored at the next start) can be typed into in split view without clicking
+  in it first: the editor lost its focus on the frame after the document appeared,
+  because a new pane grid in iced 0.14 replaces the widget state of its panes the first
+  time the view is rebuilt (`src/settled.rs` wraps the grid so it does not). Changing
+  the view mode (Ctrl+E, the Split / Editor / Preview buttons) leaves the keyboard in
+  the editor, with the caret, the selection and the scroll position where they were,
+  and coming back from the preview alone gives the editor the keyboard again. The
+  editor also keeps it when the sidebar opens, collapses or shows again, when a bar
+  shows or goes away above the document (an error, the unsaved-changes prompt), and
+  when Save As turns a Markdown document into plain text or back. A PDF keeps its
+  scroll position when a bar or the sidebar comes or goes; it jumped back to the top.
+  The editor is not given the keyboard while the dialog asks whether to open a file
+  with the default application, and a click outside the editor or Esc still takes it
+  away.
 - Launching from the GNOME launcher no longer leaves the busy cursor over the window
   until the pointer leaves it. The app now completes the launcher's startup
   notification: it activates its window with the token from `XDG_ACTIVATION_TOKEN`

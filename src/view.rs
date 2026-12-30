@@ -39,6 +39,7 @@ use crate::app::{App, Message, Pane, PendingAction, Screen, ViewMode};
 use crate::document::Document;
 use crate::markdown_doc::MarkdownDoc;
 use crate::session::{Conflict, StoredDoc};
+use crate::settled::settled;
 use crate::sidebar::{self, OPEN_FOLDER, SIDEBAR};
 use crate::{about, pdf_view, preview, shortcuts};
 
@@ -154,22 +155,27 @@ pub const REMEMBER_FAILED: &str = "Could not remember the open folder for the ne
 /// Renders the whole window.
 #[must_use]
 pub fn view(app: &App) -> Element<'_, Message> {
-    let mut page = column![toolbar(app)];
-
+    // The document keeps its place in the widget tree whatever else shows:
+    // a widget that moves in the tree starts over with a new state, and the
+    // editor would lose the keyboard focus (the PDF its scroll position)
+    // whenever a bar or the sidebar came or went. So the bars have a column
+    // of their own, empty or not, and the sidebar's two places are always
+    // taken.
+    let mut bars = Column::new();
     if let Some(action) = app.pending() {
-        page = page.push(prompt(app, action));
+        bars = bars.push(prompt(app, action));
     }
     if let Some(conflict) = app.disk_conflict() {
-        page = page.push(conflict_bar(app, conflict));
+        bars = bars.push(conflict_bar(app, conflict));
     }
     if let Some(parked) = app.parked() {
-        page = page.push(parked_bar(parked));
+        bars = bars.push(parked_bar(parked));
     }
     if let Some(notice) = app.notice() {
-        page = page.push(notice_bar(notice));
+        bars = bars.push(notice_bar(notice));
     }
     if let Some(error) = app.error() {
-        page = page.push(error_banner(error));
+        bars = bars.push(error_banner(error));
     }
 
     let body = match app.screen() {
@@ -180,30 +186,28 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Screen::About => about::page(app.version_copied()),
     };
 
-    let body = match app.folder() {
+    let (panel, handle) = match app.folder() {
         Some(folder) if !app.sidebar_collapsed() => {
             let current = app
                 .document_path()
                 .map(|path| std::path::absolute(path).unwrap_or_else(|_| path.to_owned()));
-            row![
+            (
                 sidebar::panel(
                     folder,
                     app.sidebar_width(),
                     current.as_deref(),
-                    app.watch_error()
+                    app.watch_error(),
                 ),
                 sidebar::handle(),
-                body,
-            ]
-            .height(Fill)
-            .into()
+            )
         }
-        _ => body,
+        _ => (space().into(), space().into()),
     };
+    let page = column![toolbar(app), bars, row![panel, handle, body].height(Fill)];
 
     // Always a stack, so the widgets under the dialog keep their state
     // (scroll positions, the editor's focus) when it opens and closes.
-    let mut layers = Stack::new().width(Fill).height(Fill).push(page.push(body));
+    let mut layers = Stack::new().width(Fill).height(Fill).push(page);
     if let Some(path) = app.asking_to_open() {
         layers = layers.push(open_externally_dialog(path));
     }
@@ -499,23 +503,25 @@ pub(crate) fn centered(content: Column<'_, Message>) -> Element<'_, Message> {
 
 /// The body for the document in the editor: the panes the view mode asks
 /// for, or just the editor for plain text, whatever the view mode.
+///
+/// Always the pane grid, in which a pane that shows alone is the maximized
+/// one ([`App::panes`] says which): the editor is then the same widget in
+/// the same place in every view mode, and keeps its state (the keyboard
+/// focus) when the mode changes. A hidden pane gets no events and is not
+/// drawn; a hidden preview is not even built.
 fn markdown_body<'a>(app: &'a App, doc: &'a MarkdownDoc) -> Element<'a, Message> {
-    if !doc.is_markdown() {
-        return editor(doc);
-    }
-    match app.view_mode() {
-        ViewMode::Split => pane_grid(app.panes(), |_pane, kind, _maximized| {
-            pane_grid::Content::new(match kind {
-                Pane::Editor => editor(doc),
-                Pane::Preview => preview_pane(doc),
-            })
+    let shown_alone = app.panes().maximized();
+    let grid = pane_grid(app.panes(), |pane, kind, _maximized| {
+        let hidden = shown_alone.is_some_and(|shown| shown != pane);
+        pane_grid::Content::new(match kind {
+            Pane::Editor => editor(doc),
+            Pane::Preview if hidden => space().into(),
+            Pane::Preview => preview_pane(doc),
         })
-        .spacing(6)
-        .on_resize(10, |event| Message::PaneResized(event.split, event.ratio))
-        .into(),
-        ViewMode::Editor => editor(doc),
-        ViewMode::Preview => preview_pane(doc),
-    }
+    })
+    .spacing(6)
+    .on_resize(10, |event| Message::PaneResized(event.split, event.ratio));
+    settled(grid).into()
 }
 
 /// What the empty editor of `doc` shows.
