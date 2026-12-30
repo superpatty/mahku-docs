@@ -393,8 +393,10 @@ fn the_sidebar_lists_and_opens_plain_text_files() {
     assert_eq!(
         entries,
         vec![
+            ("archive.zip".to_owned(), EntryKind::Unsupported),
             ("b.md".to_owned(), EntryKind::Markdown),
             ("LICENSE".to_owned(), EntryKind::Text),
+            ("photo.png".to_owned(), EntryKind::Unsupported),
             ("run.LOG".to_owned(), EntryKind::Text),
             ("todo.txt".to_owned(), EntryKind::Text),
         ]

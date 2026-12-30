@@ -49,6 +49,13 @@ First version. Nothing has been published yet.
   symlink loops and unreadable folders are handled. The folder, its expanded subfolders
   and the sidebar's collapsed state and width are remembered in `folder.json` next to the
   hot-exit session.
+- The folder sidebar lists every file, not only the ones the app can open (names
+  starting with a dot stay hidden). A file the app cannot open has an icon in place of
+  the `MD` / `PDF` / `TXT` tag. A double click on it shows a dialog asking whether to
+  open it with the default application: confirming hands the file to the system's
+  default application, and Cancel, Esc or a click outside the dialog closes it with no
+  other effect. A single click on such a file does nothing, and documents open on a
+  click as before.
 - Fullscreen and windowed modes (F11, Esc, `--fullscreen`). In narrow windows the
   toolbar wraps, and the unsaved-changes prompt and error bar wrap their text instead of
   pushing their buttons out of the window.

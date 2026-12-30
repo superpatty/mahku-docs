@@ -18,12 +18,19 @@
 //!
 //! With a folder open, the sidebar ([`sidebar`]) sits left of
 //! the body, under the toolbar and the bars, unless it is collapsed.
+//!
+//! Over all of it, when a file the application cannot open was
+//! double-clicked in the sidebar: a dialog asking whether to open it with
+//! the default application, on a backdrop that keeps clicks from what is
+//! under it.
+
+use std::path::Path;
 
 use iced::widget::{
-    Column, Row, button, column, container, markdown, pane_grid, row, scrollable, space, text,
-    text_editor, tooltip,
+    Column, Row, Stack, button, center, column, container, markdown, mouse_area, opaque, pane_grid,
+    row, scrollable, space, text, text_editor, tooltip,
 };
-use iced::{Center, Element, Fill, Font, Theme};
+use iced::{Border, Center, Color, Element, Fill, Font, Shadow, Theme, Vector};
 
 use crate::app::{App, Message, Pane, PendingAction, Screen, ViewMode};
 use crate::document::Document;
@@ -94,6 +101,16 @@ pub const DISCARD_CHANGES: &str = "Discard changes";
 
 /// Label of the prompt button that cancels.
 pub const CANCEL: &str = "Cancel";
+
+/// Label of the dialog button that opens a file with the system's default
+/// application.
+pub const OPEN_EXTERNALLY: &str = "Open with default application";
+
+/// Shown in the dialog under its question.
+pub const OPEN_EXTERNALLY_HINT: &str = "Mahku Docs cannot open this file. Your system picks the      application that opens files of its kind.";
+
+/// The widget id of the dialog.
+pub const OPEN_EXTERNALLY_DIALOG_ID: &str = "open-externally-dialog";
 
 /// Label of the button that hides the error message.
 pub const DISMISS: &str = "Dismiss";
@@ -179,7 +196,75 @@ pub fn view(app: &App) -> Element<'_, Message> {
         _ => body,
     };
 
-    page.push(body).into()
+    // Always a stack, so the widgets under the dialog keep their state
+    // (scroll positions, the editor's focus) when it opens and closes.
+    let mut layers = Stack::new().width(Fill).height(Fill).push(page.push(body));
+    if let Some(path) = app.asking_to_open() {
+        layers = layers.push(open_externally_dialog(path));
+    }
+    layers.into()
+}
+
+/// The dialog's question about the file at `path`.
+#[must_use]
+pub fn open_externally_text(path: &Path) -> String {
+    format!(
+        "Open {} with the default application?",
+        crate::document::display_name(path)
+    )
+}
+
+/// The dialog asking whether to open the file at `path` with the default
+/// application, in the middle of a backdrop that covers the window. The
+/// backdrop takes every click; one outside the dialog answers no.
+fn open_externally_dialog<'a>(path: &Path) -> Element<'a, Message> {
+    let dialog = container(
+        column![
+            text(open_externally_text(path)).size(18),
+            text(OPEN_EXTERNALLY_HINT).style(text::secondary),
+            row![
+                space::horizontal(),
+                button(CANCEL)
+                    .style(button::secondary)
+                    .on_press(Message::CancelOpenExternally),
+                button(OPEN_EXTERNALLY).on_press(Message::OpenExternally),
+            ]
+            .spacing(8),
+        ]
+        .spacing(12),
+    )
+    .id(OPEN_EXTERNALLY_DIALOG_ID)
+    .padding(16)
+    .max_width(480)
+    .style(dialog_style);
+
+    opaque(
+        mouse_area(center(opaque(dialog)).padding(24).style(backdrop_style))
+            .on_press(Message::CancelOpenExternally),
+    )
+}
+
+/// The dialog's box: the window's background, a border and a shadow.
+fn dialog_style(theme: &Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style::default()
+        .background(palette.background.base.color)
+        .color(palette.background.base.text)
+        .border(Border {
+            color: palette.background.strong.color,
+            width: 1.0,
+            radius: 8.0.into(),
+        })
+        .shadow(Shadow {
+            color: Color::BLACK.scale_alpha(0.3),
+            offset: Vector::new(0.0, 4.0),
+            blur_radius: 16.0,
+        })
+}
+
+/// The backdrop: dims the window under the dialog.
+fn backdrop_style(_theme: &Theme) -> container::Style {
+    container::Style::default().background(Color::BLACK.scale_alpha(0.5))
 }
 
 /// The `prompt` text for an action held by the unsaved-changes guard.

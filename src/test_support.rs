@@ -11,7 +11,7 @@ use iced::window::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
 use iced::window::{self, Mode};
-use iced::{Event, Font, Pixels, Size, Task, Theme, event, mouse};
+use iced::{Event, Font, Pixels, Point, Size, Task, Theme, event, mouse};
 use iced_test::core::renderer::Headless;
 use iced_test::core::widget::operation::{Outcome, black_box};
 use iced_test::core::{clipboard, widget};
@@ -138,6 +138,7 @@ pub enum Request {
         directory: Option<PathBuf>,
     },
     Open(String),
+    OpenPath(PathBuf),
 }
 
 /// A fake desktop: records requests and answers with preset results.
@@ -167,12 +168,20 @@ impl FakePlatform {
         *self.save_answer.lock().unwrap() = path.map(Path::to_owned);
     }
 
+    /// Makes opening links and files in other programs fail with `error`.
     pub fn fail_links(&self, error: &str) {
         *self.link_error.lock().unwrap() = Some(error.to_owned());
     }
 
     fn record(&self, request: Request) {
         self.requests.lock().unwrap().push(request);
+    }
+
+    fn open_result(&self) -> Result<(), String> {
+        match self.link_error.lock().unwrap().clone() {
+            Some(error) => Err(error),
+            None => Ok(()),
+        }
     }
 }
 
@@ -204,10 +213,13 @@ impl Platform for FakePlatform {
 
     fn open(&self, target: &str) -> BoxFuture<Result<(), String>> {
         self.record(Request::Open(target.to_owned()));
-        let result = match self.link_error.lock().unwrap().clone() {
-            Some(error) => Err(error),
-            None => Ok(()),
-        };
+        let result = self.open_result();
+        Box::pin(async move { result })
+    }
+
+    fn open_path(&self, path: &Path) -> BoxFuture<Result<(), String>> {
+        self.record(Request::OpenPath(path.to_owned()));
+        let result = self.open_result();
         Box::pin(async move { result })
     }
 }
@@ -581,7 +593,12 @@ impl Harness {
             .find(selector)
             .unwrap_or_else(|| panic!("nothing matches {description}"));
         let bounds = target.visible_bounds().expect("the target is visible");
-        self.cursor = mouse::Cursor::Available(bounds.center());
+        self.click_at(bounds.center())
+    }
+
+    /// Points at `position` and clicks there, whatever is there.
+    pub fn click_at(&mut self, position: Point) -> Vec<event::Status> {
+        self.cursor = mouse::Cursor::Available(position);
         self.simulate(iced_test::simulator::click())
     }
 

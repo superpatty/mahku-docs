@@ -1,12 +1,12 @@
 //! The seam between the application and the desktop: file and folder
-//! dialogs and opening links in other programs.
+//! dialogs and opening links and files in other programs.
 //!
 //! [`App`](crate::app::App) talks to the desktop only through the [`Platform`]
 //! trait and turns the returned futures into iced tasks. The real
 //! implementation, [`System`], shows native dialogs with `rfd` (the XDG
 //! desktop portal on Linux, so no GTK libraries are needed) and opens links
-//! with the `open` crate. Tests substitute a fake, so update logic runs
-//! without a display, a portal or a browser.
+//! and files with the `open` crate. Tests substitute a fake, so update logic
+//! runs without a display, a portal, a browser or any other program.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -41,6 +41,14 @@ pub trait Platform {
 
     /// Opens a URL or file path with the system's default program.
     fn open(&self, target: &str) -> BoxFuture<Result<(), String>>;
+
+    /// Opens the file at `path` with the system's default application for
+    /// it. Unlike [`Platform::open`] this takes the path as it is, so a name
+    /// that is not valid Unicode still opens.
+    ///
+    /// The system's launcher runs detached: an error means it could not be
+    /// started. What it does with the file afterwards is not reported.
+    fn open_path(&self, path: &Path) -> BoxFuture<Result<(), String>>;
 }
 
 /// The real desktop: native file dialogs and the system URL handler.
@@ -103,6 +111,11 @@ impl Platform for System {
         let target = target.to_owned();
         Box::pin(async move { open::that_detached(&target).map_err(|error| error.to_string()) })
     }
+
+    fn open_path(&self, path: &Path) -> BoxFuture<Result<(), String>> {
+        let path = path.to_owned();
+        Box::pin(async move { open::that_detached(&path).map_err(|error| error.to_string()) })
+    }
 }
 
 // Linux only: the dialog futures are lazy there, so the test can build them
@@ -124,5 +137,6 @@ mod tests {
         drop(system.pick_save_path("server.log", Some(Path::new("/tmp"))));
         drop(system.pick_save_path("LICENSE", None));
         drop(system.open("https://iced.rs"));
+        drop(system.open_path(Path::new("/tmp/photo.png")));
     }
 }

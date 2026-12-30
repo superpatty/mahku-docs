@@ -27,6 +27,10 @@
 //!   pointer press checks whether the zoom field still has focus. Everything
 //!   else works as above.
 //!
+//! - While the dialog asks whether to open a file with the default
+//!   application ([`while_asking`]), Esc answers no and no other key does
+//!   anything, except F11.
+//!
 //! Auto-repeated key presses are ignored, so holding a key does not flicker
 //! the window or open a dialog repeatedly.
 
@@ -120,6 +124,35 @@ pub fn while_editing_zoom(
             | Named::ArrowDown => None,
             _ => from_event(event, status, window),
         },
+        _ => from_event(event, status, window),
+    }
+}
+
+/// [`from_event`] while the dialog asks whether to open a file with the
+/// system's default application.
+///
+/// The dialog is modal: Esc (captured or not) answers no with
+/// [`Message::CancelOpenExternally`], F11 still toggles fullscreen, and no
+/// other key press reaches the application, so no shortcut changes what is
+/// under the dialog. Window events (close requests, sizes, dropped files)
+/// are handled as usual.
+#[must_use]
+#[allow(
+    clippy::needless_pass_by_value,
+    reason = "signature fixed by `listen_with`"
+)]
+pub fn while_asking(event: Event, status: event::Status, window: window::Id) -> Option<Message> {
+    match &event {
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::Escape),
+            modifiers,
+            ..
+        }) if modifiers.is_empty() => Some(Message::CancelOpenExternally),
+        Event::Keyboard(keyboard::Event::KeyPressed {
+            key: Key::Named(Named::F11),
+            ..
+        }) => from_event(event, status, window),
+        Event::Keyboard(_) => None,
         _ => from_event(event, status, window),
     }
 }
@@ -241,6 +274,63 @@ mod tests {
             Some(Message::ToggleFullscreen)
         );
         assert_eq!(shortcut(event, Captured), Some(Message::ToggleFullscreen));
+    }
+
+    #[test]
+    fn while_asking_only_esc_and_f11_do_anything() {
+        let asking = |event, status| while_asking(event, status, window::Id::unique());
+
+        // Esc answers no, whether or not a widget took it.
+        let esc = press(ESC, Modifiers::empty(), false);
+        for status in [Ignored, Captured] {
+            assert_eq!(
+                asking(esc.clone(), status),
+                Some(Message::CancelOpenExternally)
+            );
+        }
+        assert_eq!(asking(press(ESC, Modifiers::SHIFT, false), Ignored), None);
+        assert_eq!(
+            asking(press(F11, Modifiers::empty(), false), Captured),
+            Some(Message::ToggleFullscreen)
+        );
+
+        // No other key reaches the application.
+        for (key, modifiers) in [
+            (letter("n"), Modifiers::COMMAND),
+            (letter("o"), Modifiers::COMMAND),
+            (letter("o"), Modifiers::COMMAND | Modifiers::SHIFT),
+            (letter("b"), Modifiers::COMMAND),
+            (letter("w"), Modifiers::COMMAND),
+            (letter("s"), Modifiers::COMMAND),
+            (Key::Named(Named::F5), Modifiers::empty()),
+            (Key::Named(Named::PageDown), Modifiers::empty()),
+        ] {
+            let event = press(key.clone(), modifiers, false);
+            assert!(shortcut(event.clone(), Ignored).is_some(), "{key:?}");
+            assert_eq!(asking(event, Ignored), None, "{key:?}");
+        }
+        // Enter is not yes: opening another program takes a click.
+        let enter = press(Key::Named(Named::Enter), Modifiers::empty(), false);
+        assert_eq!(asking(enter, Ignored), None);
+        let released = Event::Keyboard(keyboard::Event::KeyReleased {
+            key: ESC,
+            modified_key: ESC,
+            physical_key: UNIDENTIFIED,
+            location: Location::Standard,
+            modifiers: Modifiers::empty(),
+        });
+        assert_eq!(asking(released, Ignored), None);
+
+        // The window is still listened to.
+        assert_eq!(
+            asking(Event::Window(window::Event::CloseRequested), Ignored),
+            Some(Message::CloseRequested)
+        );
+        let size = iced::Size::new(800.0, 600.0);
+        assert_eq!(
+            asking(Event::Window(window::Event::Resized(size)), Ignored),
+            Some(Message::WindowResized(size))
+        );
     }
 
     #[test]

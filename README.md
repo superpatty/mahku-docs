@@ -7,8 +7,9 @@ A native desktop app for Markdown, PDF and plain text documents, written in Rust
 - **PDF** opens read-only in a page viewer rendered with [PDFium](https://pdfium.googlesource.com/pdfium/).
 - **Plain text** in any format (`.txt`, `.log`, `.csv`, `.json`, source code, a
   `LICENSE` without an extension) opens in the editor, without a preview.
-- **A folder** opens in a sidebar that lists its Markdown, PDF and text files and
-  subfolders, and follows changes made outside the app.
+- **A folder** opens in a sidebar that lists its files and subfolders and follows
+  changes made outside the app. Files the app cannot open are marked; a double click
+  offers to open one with the system's default application.
 - Unsaved work survives closing the window ([hot exit](#hot-exit)).
 
 Runs on Linux, macOS and Windows. Developed and tested first on Ubuntu 26.04
@@ -114,15 +115,25 @@ Open a folder with Ctrl+Shift+O, the Open Folder button (toolbar or empty screen
 from the command line (`mahku path/to/folder`). It shows in a sidebar left of the
 document, on every screen.
 
-- **What is listed.** Subfolders, then Markdown, PDF and plain text files (see
-  [Features](#features) for what counts as each), each sorted case-insensitively with
-  numbers in natural order (`2` before `10`). Binary files are not listed. Files and
-  folders whose names start with a dot are hidden. `MD`, `PDF` and `TXT` tags tell
-  documents apart. An empty folder, or one with nothing to list, says so.
+- **What is listed.** Subfolders, then every file, each sorted case-insensitively with
+  numbers in natural order (`2` before `10`). Files and folders whose names start with a
+  dot are hidden. `MD`, `PDF` and `TXT` tags tell Markdown, PDF and plain text documents
+  apart (see [Features](#features) for what counts as each). A file the app cannot open
+  (an image, an archive, any other binary file) has a small page-with-a-cross icon in
+  place of the tag, and its name is dimmed. An empty folder, or one with nothing to
+  list, says so.
 - **Browsing.** Click a folder to expand or collapse it; click a document to open it.
   The open document is highlighted. Opening from the sidebar works like Open: a document
   with unsaved changes asks first (save, discard or cancel). The app still shows one
   document at a time. Long names are cut off at the sidebar's edge; the tree scrolls.
+- **Files the app cannot open.** A single click on one does nothing: the open document
+  stays as it is. A double click shows a dialog asking whether to open the file with the
+  default application; resting the pointer on the file says so. "Open with default
+  application" hands the file to the system (`xdg-open` or its like on Linux, `open` on
+  macOS, `start` on Windows), which picks the application, and closes the dialog.
+  Cancel, Esc or a click outside the dialog closes it and does nothing else. While the
+  dialog shows, nothing under it reacts and the keyboard shortcuts are off, except F11.
+  If the system's launcher cannot be started, the error bar says why.
 - **Collapse and resize.** Ctrl+B or the Sidebar button in the toolbar hides the sidebar
   completely and brings it back, with the tree as it was. Drag the sidebar's right edge
   to resize it (160 to 640 pixels, and never so wide that the document gets less than
@@ -306,7 +317,7 @@ On macOS, use Cmd instead of Ctrl.
 | Ctrl+- | Zoom the PDF out |
 | Ctrl+0 | Fit the PDF page width to the window |
 | F11 | Toggle fullscreen |
-| Esc | Leave fullscreen, or cancel the unsaved-changes prompt or the typed PDF zoom |
+| Esc | Leave fullscreen, or cancel the unsaved-changes prompt, the typed PDF zoom or the "open with the default application?" dialog |
 | Enter, Tab or Shift+Tab | Apply the typed PDF zoom |
 
 The Ctrl shortcuts, F5 and F11 work while the editor has focus. Page Down/Up, Home/End,
@@ -318,6 +329,10 @@ While you type a PDF zoom percentage, Enter, Tab and Shift+Tab apply it, Esc can
 the typing (it does not leave fullscreen), Left/Right/Home/End move the cursor in the
 field, and Page Down/Up and Down/Up do nothing until you press Enter, Tab or Esc. Tab
 with Ctrl, Alt or Super held does nothing. The Ctrl shortcuts still work.
+
+While the dialog asks whether to open a file with the default application, Esc answers
+no and F11 still toggles fullscreen; no other key does anything until the dialog is
+answered.
 
 Closing the window keeps unsaved work for the next start (see [Hot exit](#hot-exit)).
 Ctrl+W closes only the document, and asks first if it has unsaved changes.
@@ -432,9 +447,12 @@ leaves the machine.
 - **Plain text** has no syntax highlighting, and a text file in another encoding
   (UTF-16, Latin-1) is treated as binary. A file with a well-known text extension that
   is not UTF-8 text is listed in the sidebar but refused with an error when opened.
-- **Folder sidebar.** One folder at a time. It lists only Markdown, PDF and text files,
-  with no option to show other files or hidden ones, and has no file operations (new, rename,
-  delete, move). Only the folders on screen are watched: changes inside a collapsed
+- **Folder sidebar.** One folder at a time. There is no option to show hidden files, and
+  there are no file operations (new, rename, delete, move). A file the app cannot open
+  can only be handed to the system's default application: the app does not choose or
+  remember another one, and once the system's launcher has started the app does not
+  learn what became of the file (for example, that no application is registered for
+  it). Only the folders on screen are watched: changes inside a collapsed
   folder show when it is expanded. Network file systems (NFS, SMB) and some virtual ones
   may not report changes; use F5 there. A symlinked folder that leads back into the tree
   through a longer chain of links expands one level per click, like any other folder.

@@ -8,15 +8,17 @@
 //!
 //! # What is listed
 //!
-//! Subfolders and Markdown, PDF and plain text files (see [`DocumentKind`]).
-//! Markdown, PDF and the well-known text formats are recognized by
-//! extension. Any other file is listed as plain text if its content is
-//! text, which [`read_dir`] decides from the first few KiB of the file
-//! ([`SNIFF_LEN`](crate::document::SNIFF_LEN)), never the whole file; binary
-//! files are not listed. Names starting with a dot are hidden. Folders come
-//! first, then files, each in case-insensitive natural order (`2` before
-//! `10`). Names that are not valid Unicode are shown lossily; the entry keeps
-//! the real path, so it still opens.
+//! Subfolders and every file, whether or not this application can open it
+//! (see [`DocumentKind`]). Markdown, PDF and the well-known text formats are
+//! recognized by extension. Any other file is listed as plain text if its
+//! content is text, which [`read_dir`] decides from the first few KiB of the
+//! file ([`SNIFF_LEN`](crate::document::SNIFF_LEN)), never the whole file;
+//! everything else (binary files, files that cannot be read) is listed as
+//! [`EntryKind::Unsupported`]: the sidebar marks it and offers to open it
+//! with the system's default application instead. Names starting with a dot
+//! are hidden. Folders come first, then files, each in case-insensitive
+//! natural order (`2` before `10`). Names that are not valid Unicode are
+//! shown lossily; the entry keeps the real path, so it still opens.
 //!
 //! # Stale results
 //!
@@ -73,6 +75,8 @@ pub enum EntryKind {
     Pdf,
     /// A plain text document.
     Text,
+    /// A file this application cannot open (binary, or unreadable).
+    Unsupported,
 }
 
 impl EntryKind {
@@ -131,9 +135,9 @@ fn is_hidden(name: &std::ffi::OsStr) -> bool {
 }
 
 /// Lists `dir`, which is `root` or a folder below it in the tree, as the
-/// sidebar shows it: hidden names skipped, only folders and documents,
-/// sorted. Blocking. Files whose extension does not say what they are have
-/// their first bytes read to tell text from binary (a bounded read each, see
+/// sidebar shows it: hidden names skipped, folders and files, sorted.
+/// Blocking. Files whose extension does not say what they are have their
+/// first bytes read to tell text from binary (a bounded read each, see
 /// [`DocumentKind::from_path`]).
 ///
 /// `root` is used to detect symlinked folders that loop (see the module
@@ -187,12 +191,12 @@ fn classify(item: &fs::DirEntry, chain: &[PathBuf]) -> Option<Entry> {
                 EntryKind::Folder
             }
         } else {
-            document_kind(&path)?
+            file_kind(&path)
         }
     } else if file_type.is_dir() {
         EntryKind::Folder
     } else {
-        document_kind(&path)?
+        file_kind(&path)
     };
     Some(Entry {
         name: name.to_string_lossy().into_owned(),
@@ -201,12 +205,13 @@ fn classify(item: &fs::DirEntry, chain: &[PathBuf]) -> Option<Entry> {
     })
 }
 
-fn document_kind(path: &Path) -> Option<EntryKind> {
+/// What the file at `path` is listed as.
+fn file_kind(path: &Path) -> EntryKind {
     match DocumentKind::from_path(path) {
-        DocumentKind::Markdown => Some(EntryKind::Markdown),
-        DocumentKind::Pdf => Some(EntryKind::Pdf),
-        DocumentKind::PlainText => Some(EntryKind::Text),
-        DocumentKind::Unsupported => None,
+        DocumentKind::Markdown => EntryKind::Markdown,
+        DocumentKind::Pdf => EntryKind::Pdf,
+        DocumentKind::PlainText => EntryKind::Text,
+        DocumentKind::Unsupported => EntryKind::Unsupported,
     }
 }
 
@@ -618,7 +623,7 @@ mod tests {
     }
 
     #[test]
-    fn lists_folders_first_then_documents_and_hides_the_rest() {
+    fn lists_folders_first_then_files_and_hides_dot_names() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         for name in [
@@ -646,6 +651,7 @@ mod tests {
                 "zeta",
                 "A.PDF",
                 "b.md",
+                "image.png",
                 "notes.markdown",
                 "README"
             ]
@@ -655,14 +661,16 @@ mod tests {
         assert_eq!(entries[0].path, root.join("Alpha"));
         assert_eq!(entries[3].kind, EntryKind::Pdf);
         assert_eq!(entries[4].kind, EntryKind::Markdown);
-        assert_eq!(entries[6].kind, EntryKind::Text);
+        assert_eq!(entries[5].kind, EntryKind::Unsupported);
+        assert_eq!(entries[7].kind, EntryKind::Text);
         assert!(entries[0].kind.is_folder());
         assert!(!entries[3].kind.is_folder());
-        assert!(!entries[6].kind.is_folder());
+        assert!(!entries[5].kind.is_folder());
+        assert!(!entries[7].kind.is_folder());
     }
 
     #[test]
-    fn text_files_are_listed_and_binary_files_are_not() {
+    fn text_files_are_documents_and_binary_files_are_unsupported() {
         use crate::document::SNIFF_LEN;
 
         let dir = tempfile::tempdir().unwrap();
@@ -690,9 +698,20 @@ mod tests {
         fs::write(root.join("long.out"), long).unwrap();
 
         let entries = read_dir(root, root).unwrap();
-        let listed: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        let listed = |kind| -> Vec<&str> {
+            entries
+                .iter()
+                .filter(|e| e.kind == kind)
+                .map(|e| e.name.as_str())
+                .collect()
+        };
         assert_eq!(
-            listed,
+            listed(EntryKind::Unsupported),
+            vec!["archive.zip", "latin1.dat", "photo.png"]
+        );
+        assert_eq!(entries.len(), 13, "every file is listed");
+        assert_eq!(
+            listed(EntryKind::Text),
             vec![
                 "config.json",
                 "data.csv",
@@ -706,7 +725,6 @@ mod tests {
                 "settings.yaml",
             ]
         );
-        assert!(entries.iter().all(|e| e.kind == EntryKind::Text));
     }
 
     #[test]

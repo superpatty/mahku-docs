@@ -60,6 +60,17 @@
 //! read to find out; that happens in a task, and [`Message::Classified`]
 //! brings the answer back.
 //!
+//! # Files the application cannot open
+//!
+//! The sidebar lists them too, marked. A double click on one
+//! ([`Message::AskOpenExternally`]) shows a dialog over the window asking
+//! whether to open the file with the system's default application. While it
+//! shows, nothing under it reacts and the keyboard shortcuts are off
+//! ([`shortcuts::while_asking`]). Yes hands the file to the desktop through
+//! [`Platform::open_path`]; a failure shows in the error bar like a link
+//! that could not be opened. No (the Cancel button, Esc, a click outside the
+//! dialog) closes the dialog and changes nothing else.
+//!
 //! # PDFs
 //!
 //! Opening a PDF shows its screen right away in a loading state while the
@@ -160,7 +171,8 @@ pub enum Message {
 
     /// The user clicked a link in the preview.
     LinkClicked(markdown::Uri),
-    /// The system finished opening a link target.
+    /// The system finished opening a link target, or a file handed to its
+    /// default application.
     LinkOpened(String, Result<(), String>),
     /// Hide the error message.
     DismissError,
@@ -269,6 +281,16 @@ pub enum Message {
     ToggleDir(PathBuf),
     /// Open a document clicked in the sidebar (guarded like Open).
     OpenEntry(PathBuf),
+    /// A file the application cannot open was double-clicked in the
+    /// sidebar: ask whether to open it with the system's default
+    /// application.
+    AskOpenExternally(PathBuf),
+    /// The answer is yes: open the file asked about with the system's
+    /// default application.
+    OpenExternally,
+    /// The answer is no (the Cancel button, Esc, a click outside the
+    /// dialog): stop asking and do nothing.
+    CancelOpenExternally,
     /// A directory of the folder was read.
     DirRead {
         /// The folder the read was started for.
@@ -534,6 +556,8 @@ pub struct App {
     /// are ignored until the next drag starts.
     drop_taken: bool,
     sidebar: Sidebar,
+    /// The file the dialog asks about: open it with the default application?
+    asking_to_open: Option<PathBuf>,
 }
 
 impl fmt::Debug for App {
@@ -548,6 +572,7 @@ impl fmt::Debug for App {
             .field("hot_exit", &self.hot_exit)
             .field("notice", &self.notice)
             .field("sidebar", &self.sidebar)
+            .field("asking_to_open", &self.asking_to_open)
             .finish_non_exhaustive()
     }
 }
@@ -637,6 +662,7 @@ impl App {
             version_copies: 0,
             drop_taken: false,
             sidebar: Sidebar::new(Arc::new(NotifyBackend)),
+            asking_to_open: None,
         };
         // A folder on the command line opens in the sidebar; the document
         // area stays as it would be without arguments.
@@ -791,6 +817,13 @@ impl App {
     #[must_use]
     pub fn pending(&self) -> Option<&PendingAction> {
         self.pending.as_ref()
+    }
+
+    /// The file the dialog asks about (open it with the system's default
+    /// application?), while the dialog shows.
+    #[must_use]
+    pub fn asking_to_open(&self) -> Option<&Path> {
+        self.asking_to_open.as_deref()
     }
 
     /// The error message being shown, if any.
@@ -977,6 +1010,33 @@ impl App {
         }
     }
 
+    /// The part of [`App::update`] for the dialog that asks whether to open
+    /// a file with the system's default application. Yes closes the dialog
+    /// and hands the file to the desktop; the result comes back as
+    /// [`Message::LinkOpened`], which reports a failure.
+    fn update_dialog(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::AskOpenExternally(path) => {
+                self.asking_to_open = Some(path);
+                Task::none()
+            }
+            Message::OpenExternally => match self.asking_to_open.take() {
+                Some(path) => {
+                    let target = path.display().to_string();
+                    Task::perform(self.platform.open_path(&path), move |result| {
+                        Message::LinkOpened(target.clone(), result)
+                    })
+                }
+                None => Task::none(),
+            },
+            Message::CancelOpenExternally => {
+                self.asking_to_open = None;
+                Task::none()
+            }
+            _ => Task::none(),
+        }
+    }
+
     /// The sidebar's part of [`App::update`].
     fn update_sidebar(&mut self, message: Message) -> Task<Message> {
         match message {
@@ -1072,7 +1132,7 @@ impl App {
                     Task::none()
                 }
             }
-            _ => Task::none(),
+            message => self.update_dialog(message),
         }
     }
 
@@ -1401,8 +1461,10 @@ impl App {
         }
     }
 
-    /// The user closed the window: keep the document (hot exit) or ask.
+    /// The user closed the window: keep the document (hot exit) or ask. A
+    /// dialog over the window goes away, so the question can be seen.
     fn close_requested(&mut self) -> Task<Message> {
+        self.asking_to_open = None;
         if self.hot_exit.keeps_on_close() {
             self.pending = None;
             self.quit()
@@ -1544,12 +1606,17 @@ impl App {
     }
 
     /// How the shortcut subscription maps runtime events to messages:
-    /// [`shortcuts::while_editing_zoom`] while the zoom is being typed (Esc
-    /// and the page keys belong to the zoom field, and pointer presses may
-    /// have taken its focus away), [`shortcuts::from_event`] otherwise.
+    /// [`shortcuts::while_asking`] while the dialog asks whether to open a
+    /// file with the default application (Esc answers no and the other
+    /// shortcuts are off), [`shortcuts::while_editing_zoom`] while the zoom
+    /// is being typed (Esc and the page keys belong to the zoom field, and
+    /// pointer presses may have taken its focus away),
+    /// [`shortcuts::from_event`] otherwise.
     #[must_use]
     pub fn event_handler(&self) -> EventHandler {
-        if self.editing_zoom() {
+        if self.asking_to_open.is_some() {
+            shortcuts::while_asking
+        } else if self.editing_zoom() {
             shortcuts::while_editing_zoom
         } else {
             shortcuts::from_event
@@ -1841,6 +1908,9 @@ mod sidebar_tests;
 
 #[cfg(test)]
 mod plain_text_tests;
+
+#[cfg(test)]
+mod unsupported_tests;
 
 #[cfg(test)]
 #[allow(

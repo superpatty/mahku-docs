@@ -92,8 +92,11 @@ fn a_folder_on_the_command_line_opens_in_the_sidebar() {
     assert!(matches!(app.screen(), Screen::Empty), "no document");
     assert!(app.error().is_none());
     assert!(!app.sidebar_collapsed());
-    // Folders first, then documents only; binary and hidden files left out.
-    assert_eq!(rows(&app), vec!["empty", "sub", "A.pdf", "b.md"]);
+    // Folders first, then every file but the hidden ones.
+    assert_eq!(
+        rows(&app),
+        vec!["empty", "sub", "A.pdf", "b.md", "image.png"]
+    );
 }
 
 #[test]
@@ -126,7 +129,7 @@ fn open_folder_asks_for_a_folder() {
     let _ = send(&mut app, Message::OpenFolder);
     assert_eq!(app.folder().unwrap().root(), root);
     assert!(!app.sidebar_collapsed(), "opening a folder shows it");
-    assert_eq!(rows(&app).len(), 4);
+    assert_eq!(rows(&app).len(), 5);
 
     // Picking it again keeps its expanded folders; another one starts closed.
     let _ = send(&mut app, Message::ToggleDir(root.join("sub")));
@@ -144,7 +147,15 @@ fn folders_expand_and_collapse() {
     let _ = send(&mut app, Message::ToggleDir(root.join("sub")));
     assert_eq!(
         rows(&app),
-        vec!["empty", "-sub", "  deeper", "  inner.md", "A.pdf", "b.md"]
+        vec![
+            "empty",
+            "-sub",
+            "  deeper",
+            "  inner.md",
+            "A.pdf",
+            "b.md",
+            "image.png"
+        ]
     );
     let _ = send(&mut app, Message::ToggleDir(root.join("sub/deeper")));
     let _ = send(&mut app, Message::ToggleDir(root.join("empty")));
@@ -158,13 +169,14 @@ fn folders_expand_and_collapse() {
             "    x.md",
             "  inner.md",
             "A.pdf",
-            "b.md"
+            "b.md",
+            "image.png"
         ]
     );
     let _ = send(&mut app, Message::ToggleDir(root.join("sub")));
     assert_eq!(
         rows(&app),
-        vec!["-empty", "  (empty)", "sub", "A.pdf", "b.md"]
+        vec!["-empty", "  (empty)", "sub", "A.pdf", "b.md", "image.png"]
     );
     // Inner state is kept for when it opens again.
     let _ = send(&mut app, Message::ToggleDir(root.join("sub")));
@@ -183,7 +195,7 @@ fn clicking_a_document_opens_it() {
     assert_eq!(app.document_path(), Some(root.join("A.pdf").as_path()));
     assert!(platform.requests().is_empty(), "no dialog");
     // The folder stays.
-    assert_eq!(rows(&app).len(), 4);
+    assert_eq!(rows(&app).len(), 5);
 }
 
 #[test]
@@ -279,7 +291,8 @@ fn refresh_reads_the_folder_again_and_restarts_watching() {
             "  new.pdf",
             "A.pdf",
             "b.md",
-            "c.md"
+            "c.md",
+            "image.png"
         ]
     );
 }
@@ -311,6 +324,7 @@ fn watched_changes_update_the_tree() {
             "  deeper",
             "  renamed.md",
             "b.md",
+            "image.png",
             "new.md"
         ]
     );
@@ -353,7 +367,7 @@ fn an_open_document_deleted_outside_the_app_is_kept() {
         &mut app,
         Message::FolderWatch(id, WatchEvent::Changed(changes)),
     );
-    assert_eq!(rows(&app), vec!["empty", "sub", "A.pdf"]);
+    assert_eq!(rows(&app), vec!["empty", "sub", "A.pdf", "image.png"]);
     assert_eq!(app.markdown().unwrap().text(), "edit # B\n");
     assert!(app.is_dirty());
 }
@@ -532,7 +546,10 @@ mod remembered {
         let app = start(state.path(), &options_for(&other));
         assert_eq!(app.folder().unwrap().root(), other);
         assert!(!app.sidebar_collapsed());
-        assert_eq!(rows(&app), vec!["empty", "sub", "A.pdf", "b.md"]);
+        assert_eq!(
+            rows(&app),
+            vec!["empty", "sub", "A.pdf", "b.md", "image.png"]
+        );
         drop(app);
         let app = start(state.path(), &Options::default());
         assert_eq!(app.folder().unwrap().root(), other);
@@ -723,7 +740,7 @@ mod remembered {
         fs::remove_dir_all(root.join("sub")).unwrap();
 
         let mut app = start(state.path(), &Options::default());
-        assert_eq!(rows(&app), vec!["empty", "A.pdf", "b.md"]);
+        assert_eq!(rows(&app), vec!["empty", "A.pdf", "b.md", "image.png"]);
         assert!(send(&mut app, Message::CloseRequested));
         let stored = fs::read_to_string(folder_file(state.path())).unwrap();
         assert!(!stored.contains("sub"), "{stored}");

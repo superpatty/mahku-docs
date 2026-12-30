@@ -2,20 +2,30 @@
 //!
 //! The panel shows the folder's name, Refresh and Close Folder buttons, a
 //! note when the folder is not watched, and the tree: folders (`▸` closed,
-//! `▾` open) and documents, tagged `MD`, `PDF` or `TXT`. The open document is
-//! highlighted. Names are cut off at the panel's edge rather than wrapped,
-//! and the tree scrolls. A thin handle on the panel's right edge resizes it;
-//! while it is dragged, [`drag_event`] follows the pointer anywhere in the
-//! window.
+//! `▾` open), documents, tagged `MD`, `PDF` or `TXT`, and the files the
+//! application cannot open, each with a mark in place of the tag
+//! ([`icon::unsupported_file`]). The open document is highlighted. Names are
+//! cut off at the panel's edge rather than wrapped, and the tree scrolls. A
+//! thin handle on the panel's right edge resizes it; while it is dragged,
+//! [`drag_event`] follows the pointer anywhere in the window.
+//!
+//! A click opens a document. A file that cannot be opened does nothing on a
+//! click; a double click on it asks whether to open it with the system's
+//! default application ([`Message::AskOpenExternally`]), and resting the
+//! pointer on it says so ([`UNSUPPORTED_TIP`]).
 
 use std::path::Path;
+use std::time::Duration;
 
 use iced::event::{self, Event};
-use iced::widget::{Column, button, column, container, mouse_area, row, scrollable, space, text};
+use iced::widget::{
+    Column, button, column, container, image, mouse_area, row, scrollable, space, text, tooltip,
+};
 use iced::{Center, Element, Fill, Font, Length, Theme, mouse, window};
 
 use crate::app::Message;
 use crate::folder::{Entry, EntryKind, Folder, Row};
+use crate::icon;
 
 /// The sidebar's width when nothing else is known.
 pub const DEFAULT_WIDTH: f32 = 260.0;
@@ -54,7 +64,7 @@ pub const REFRESH: &str = "Refresh";
 pub const SIDEBAR: &str = "Sidebar";
 
 /// Shown for a folder with nothing to list.
-pub const NO_DOCUMENTS: &str = "No Markdown, PDF or text files or subfolders here.";
+pub const NO_FILES: &str = "No files or subfolders here.";
 
 /// Shown inside an expanded subfolder with nothing to list.
 pub const EMPTY_SUBFOLDER: &str = "Nothing to show";
@@ -76,6 +86,20 @@ pub const PDF_TAG: &str = "PDF";
 
 /// Tag of plain text documents in the tree.
 pub const TEXT_TAG: &str = "TXT";
+
+/// The widget id of the mark next to a file the application cannot open.
+pub const UNSUPPORTED_MARK_ID: &str = "sidebar-unsupported-mark";
+
+/// The size the mark is shown at, in logical pixels.
+pub const UNSUPPORTED_MARK_SIZE: f32 = 14.0;
+
+/// The tooltip of a file the application cannot open.
+pub const UNSUPPORTED_TIP: &str =
+    "Mahku Docs cannot open this file. Double-click to open it with the default application.";
+
+/// How long the pointer rests on such a file before [`UNSUPPORTED_TIP`]
+/// shows, so moving down the tree does not flash it on every row.
+pub const UNSUPPORTED_TIP_DELAY: Duration = Duration::from_millis(500);
 
 /// Marker of a collapsed folder.
 pub const CLOSED_MARKER: &str = "▸";
@@ -146,7 +170,7 @@ pub fn panel<'a>(
                 .size(13)
                 .style(text::danger),
         ),
-        Some(Ok(entries)) if entries.is_empty() => content.push(note(NO_DOCUMENTS)),
+        Some(Ok(entries)) if entries.is_empty() => content.push(note(NO_FILES)),
         Some(Ok(_)) => content.push(tree(folder, current)),
     };
 
@@ -236,14 +260,15 @@ fn entry_row<'a>(
     current: Option<&Path>,
 ) -> Element<'a, Message> {
     let selected = !entry.kind.is_folder() && current == Some(entry.path.as_path());
-    let marker = match entry.kind {
+    let marker: Element<'a, Message> = match entry.kind {
         EntryKind::Folder | EntryKind::LoopingLink => {
             let glyph = if expanded { OPEN_MARKER } else { CLOSED_MARKER };
-            text(glyph).size(14)
+            text(glyph).size(14).into()
         }
-        EntryKind::Markdown => tag(MARKDOWN_TAG, selected),
-        EntryKind::Pdf => tag(PDF_TAG, selected),
-        EntryKind::Text => tag(TEXT_TAG, selected),
+        EntryKind::Markdown => tag(MARKDOWN_TAG, selected).into(),
+        EntryKind::Pdf => tag(PDF_TAG, selected).into(),
+        EntryKind::Text => tag(TEXT_TAG, selected).into(),
+        EntryKind::Unsupported => unsupported_mark(),
     };
     let mut label = row![
         space().width(indent(depth)),
@@ -261,14 +286,16 @@ fn entry_row<'a>(
         );
     }
 
+    // A click does nothing to a looping link or to a file that cannot be
+    // opened: their rows are disabled buttons, which also dims the name.
     let message = match entry.kind {
         EntryKind::Folder => Some(Message::ToggleDir(entry.path.clone())),
-        EntryKind::LoopingLink => None,
+        EntryKind::LoopingLink | EntryKind::Unsupported => None,
         EntryKind::Markdown | EntryKind::Pdf | EntryKind::Text => {
             Some(Message::OpenEntry(entry.path.clone()))
         }
     };
-    button(label)
+    let row = button(label)
         .width(Fill)
         .padding([2, 6])
         .clip(true)
@@ -277,8 +304,55 @@ fn entry_row<'a>(
         } else {
             button::text
         })
-        .on_press_maybe(message)
-        .into()
+        .on_press_maybe(message);
+    if entry.kind == EntryKind::Unsupported {
+        unsupported_row(row.into(), entry)
+    } else {
+        row.into()
+    }
+}
+
+/// The row of a file the application cannot open: a double click asks
+/// whether to open it with the default application, and the tooltip says so.
+fn unsupported_row<'a>(row: Element<'a, Message>, entry: &'a Entry) -> Element<'a, Message> {
+    tooltip(
+        mouse_area(row)
+            .on_double_click(Message::AskOpenExternally(entry.path.clone()))
+            .interaction(mouse::Interaction::Pointer),
+        container(text(UNSUPPORTED_TIP).size(12))
+            .padding([2, 6])
+            .max_width(280)
+            .style(tip_style),
+        tooltip::Position::Bottom,
+    )
+    .delay(UNSUPPORTED_TIP_DELAY)
+    .into()
+}
+
+/// The tooltip's box: the window's background and a border, so it stands
+/// out from the panel it starts on.
+fn tip_style(theme: &Theme) -> container::Style {
+    let palette = theme.extended_palette();
+    container::Style::default()
+        .background(palette.background.base.color)
+        .color(palette.background.base.text)
+        .border(iced::Border {
+            color: palette.background.strong.color,
+            width: 1.0,
+            radius: 4.0.into(),
+        })
+}
+
+/// The mark of a file the application cannot open, where documents have
+/// their tag.
+fn unsupported_mark<'a>() -> Element<'a, Message> {
+    container(icon::unsupported_file().map(|mark| {
+        image(mark)
+            .width(UNSUPPORTED_MARK_SIZE)
+            .height(UNSUPPORTED_MARK_SIZE)
+    }))
+    .id(UNSUPPORTED_MARK_ID)
+    .into()
 }
 
 /// A document's kind tag: dimmed, except on the highlighted row, where it
@@ -318,7 +392,7 @@ mod tests {
         for name in ["b.md", "A.pdf", "todo.txt", ".hidden.md", "sub/inner.md"] {
             touch(&root.join(name), "x");
         }
-        // Binary: not a document.
+        // Binary: listed, but not a document.
         touch(&root.join("image.png"), "\0png");
         fs::create_dir(root.join("empty")).unwrap();
         (dir, root)
@@ -356,6 +430,7 @@ mod tests {
             "A.pdf",
             "b.md",
             "todo.txt",
+            "image.png",
             MARKDOWN_TAG,
             PDF_TAG,
             TEXT_TAG,
@@ -365,7 +440,7 @@ mod tests {
         ] {
             assert!(ui.find(expected).is_ok(), "missing {expected:?}");
         }
-        for absent in ["image.png", ".hidden.md", NO_DOCUMENTS, LOADING] {
+        for absent in [".hidden.md", NO_FILES, LOADING] {
             assert!(ui.find(absent).is_err(), "unexpected {absent:?}");
         }
         assert!(ui.find(selector::id(TREE_ID)).is_ok());
@@ -386,6 +461,16 @@ mod tests {
         assert_eq!(
             click(&app, "sub"),
             vec![Message::ToggleDir(root.join("sub"))]
+        );
+        // A file that cannot be opened: nothing on a click, the question on
+        // a double click.
+        assert_eq!(click(&app, "image.png"), vec![]);
+        let mut ui = simulator(app.view());
+        let _ = ui.click("image.png").expect("listed");
+        let _ = ui.click("image.png").expect("listed");
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Message::AskOpenExternally(root.join("image.png"))]
         );
         assert_eq!(click(&app, REFRESH), vec![Message::RefreshFolder]);
         assert_eq!(click(&app, CLOSE_FOLDER), vec![Message::CloseFolder]);
@@ -423,6 +508,83 @@ mod tests {
         assert!(ui.find(OPEN_FOLDER).is_ok());
     }
 
+    #[test]
+    fn unsupported_files_have_a_mark_in_place_of_a_tag() {
+        let (_dir, root) = notes();
+        let app = folder_app(&root);
+        let mut ui = simulator(app.view());
+        let mark = ui.find(selector::id(UNSUPPORTED_MARK_ID)).expect("a mark");
+        let name = ui.find("image.png").unwrap().bounds();
+        let mark = mark.bounds();
+        assert!((mark.width - UNSUPPORTED_MARK_SIZE).abs() < f32::EPSILON);
+        assert!((mark.height - UNSUPPORTED_MARK_SIZE).abs() < f32::EPSILON);
+        // On the row of the file it marks, left of its name.
+        assert!(mark.center().y > name.y && mark.center().y < name.y + name.height);
+        assert!(mark.x + mark.width <= name.x);
+        drop(ui);
+
+        // No mark without such a file.
+        fs::remove_file(root.join("image.png")).unwrap();
+        let app = folder_app(&root);
+        let mut ui = simulator(app.view());
+        assert!(ui.find("b.md").is_ok());
+        assert!(ui.find(selector::id(UNSUPPORTED_MARK_ID)).is_err());
+    }
+
+    /// The tooltip is an overlay, which selectors do not reach, so this
+    /// checks what is drawn. `MAHKU_SNAPSHOT_DIR=dir cargo test
+    /// resting_on_an_unsupported_file` writes
+    /// `dir/unsupported-tip-tiny-skia.png` to look at.
+    #[test]
+    fn resting_on_an_unsupported_file_says_how_to_open_it() {
+        let (_dir, root) = notes();
+        let app = folder_app(&root);
+        let (dir, _temp) = crate::test_support::snapshot_dir();
+        for name in ["unsupported-rest", "unsupported-tip"] {
+            let _ = fs::remove_file(dir.join(format!("{name}-tiny-skia.png")));
+        }
+        let folder = app.folder().expect("folder open");
+        let mut ui = Simulator::with_size(
+            iced::Settings::default(),
+            (420.0, 320.0),
+            panel(folder, DEFAULT_WIDTH, None, None),
+        );
+        let row = ui.find("image.png").unwrap().bounds();
+        let rest = ui.snapshot(&Theme::Light).unwrap();
+        assert!(
+            rest.matches_image(dir.join("unsupported-rest.png"))
+                .unwrap()
+        );
+
+        // Passing over the row shows nothing yet.
+        ui.point_at(row.center());
+        let _ = ui.simulate([Event::Mouse(mouse::Event::CursorMoved {
+            position: Point::ORIGIN,
+        })]);
+        let passing = ui.snapshot(&Theme::Light).unwrap();
+        assert!(
+            passing
+                .matches_image(dir.join("unsupported-rest.png"))
+                .unwrap(),
+            "no tooltip at once"
+        );
+
+        std::thread::sleep(UNSUPPORTED_TIP_DELAY + Duration::from_millis(50));
+        let resting = ui.snapshot(&Theme::Light).unwrap();
+        assert!(
+            resting
+                .matches_image(dir.join("unsupported-tip.png"))
+                .unwrap()
+        );
+        assert!(
+            !resting
+                .matches_image(dir.join("unsupported-rest.png"))
+                .unwrap(),
+            "the tooltip is drawn"
+        );
+        assert!(UNSUPPORTED_TIP.contains("Double-click"));
+    }
+
     /// Renders the panel alone and returns whether each text is shown.
     fn shows(folder: &Folder, watch_error: Option<&str>, texts: &[&str]) -> Vec<bool> {
         let mut ui = simulator(panel(folder, DEFAULT_WIDTH, None, watch_error));
@@ -442,7 +604,7 @@ mod tests {
 
         let request = folder.start_reads().remove(0);
         assert!(folder.finish_read(&root, request.seq, Ok(vec![])));
-        assert_eq!(shows(&folder, None, &[NO_DOCUMENTS]), [true]);
+        assert_eq!(shows(&folder, None, &[NO_FILES]), [true]);
 
         // The empty listing forgot the expanded folders it did not list.
         folder.expand_all([root.join("sub"), root.join("bad")]);

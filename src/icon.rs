@@ -8,8 +8,12 @@
 //! icon, and the PNG installed next to the SVG). A test checks that the files
 //! in `assets/linux/` match this code; regenerate them with
 //! `MAHKU_WRITE_ICONS=1 cargo test icon`.
+//!
+//! The sidebar's mark for files the application cannot open is drawn the
+//! same way ([`unsupported_file`]): a grey page with a white cross on it.
 
 use std::fmt::Write as _;
+use std::sync::LazyLock;
 
 use tiny_skia::{
     Color, FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, Point, Shader,
@@ -160,6 +164,54 @@ const SHAPES: [Shape; 7] = [
     line(202.0, 62.0),
 ];
 
+/// The size the [`unsupported_file`] mark is rasterized at, in pixels: twice
+/// the size the sidebar shows it at, so it stays sharp on dense displays.
+pub const UNSUPPORTED_SIZE: u32 = 28;
+
+/// The page of the unsupported-file mark: a mid grey that shows on light and
+/// dark sidebars alike, and on the highlighted row.
+const MARK_PAGE: [u8; 3] = [0x8a, 0x90, 0x9c];
+/// The back of its folded corner.
+const MARK_FOLD: [u8; 3] = [0xc3, 0xc7, 0xcf];
+
+/// The mark for a file the application cannot open, back to front: a page
+/// with a folded corner, and a cross made of two bars of the same width
+/// (18 canvas units to either side of their center lines, along the axes).
+const UNSUPPORTED_SHAPES: [Shape; 4] = [
+    Shape::Polygon {
+        points: &[
+            (48.0, 16.0),
+            (160.0, 16.0),
+            (208.0, 64.0),
+            (208.0, 240.0),
+            (48.0, 240.0),
+        ],
+        fill: Fill::Solid(MARK_PAGE),
+    },
+    Shape::Polygon {
+        points: &[(160.0, 16.0), (160.0, 64.0), (208.0, 64.0)],
+        fill: Fill::Solid(MARK_FOLD),
+    },
+    Shape::Polygon {
+        points: &[
+            (101.0, 105.0),
+            (173.0, 177.0),
+            (155.0, 195.0),
+            (83.0, 123.0),
+        ],
+        fill: Fill::Solid(WHITE),
+    },
+    Shape::Polygon {
+        points: &[
+            (155.0, 105.0),
+            (173.0, 123.0),
+            (101.0, 195.0),
+            (83.0, 177.0),
+        ],
+        fill: Fill::Solid(WHITE),
+    },
+];
+
 fn hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
@@ -290,12 +342,42 @@ fn shader(fill: Fill) -> Option<Shader<'static>> {
 /// premultiplied) RGBA bytes, row by row. `None` for a zero size.
 #[must_use]
 pub fn rgba(size: u32) -> Option<Vec<u8>> {
+    rasterize(&SHAPES, size)
+}
+
+/// The mark for a file the application cannot open, rasterized like
+/// [`rgba`].
+#[must_use]
+pub fn unsupported_rgba(size: u32) -> Option<Vec<u8>> {
+    rasterize(&UNSUPPORTED_SHAPES, size)
+}
+
+/// The mark the sidebar shows next to a file the application cannot open,
+/// as an image [`UNSUPPORTED_SIZE`] pixels wide and high. `None` if it
+/// cannot be built. Drawn once: every call returns the same image, so the
+/// renderer keeps one copy of it however many rows show it.
+#[must_use]
+pub fn unsupported_file() -> Option<iced::widget::image::Handle> {
+    static MARK: LazyLock<Option<iced::widget::image::Handle>> = LazyLock::new(|| {
+        let pixels = unsupported_rgba(UNSUPPORTED_SIZE)?;
+        Some(iced::widget::image::Handle::from_rgba(
+            UNSUPPORTED_SIZE,
+            UNSUPPORTED_SIZE,
+            pixels,
+        ))
+    });
+    MARK.clone()
+}
+
+/// `shapes`, drawn back to front on the [`CANVAS`], rasterized at `size` x
+/// `size` pixels as straight RGBA bytes. `None` for a zero size.
+fn rasterize(shapes: &[Shape], size: u32) -> Option<Vec<u8>> {
     let mut pixmap = Pixmap::new(size, size)?;
     #[allow(clippy::cast_precision_loss, reason = "icon sizes are small")]
     let scale = size as f32 / CANVAS;
     // tiny-skia applies the transform to the shader as well as the path.
     let transform = Transform::from_scale(scale, scale);
-    for shape in SHAPES {
+    for &shape in shapes {
         let mut path = PathBuilder::new();
         let fill = match shape {
             Shape::RoundedRect {
@@ -476,6 +558,47 @@ mod tests {
             assert_eq!(M[left].1, M[right].1);
             assert_eq!(M[left].0 + M[right].0, 256.0);
         }
+    }
+
+    #[test]
+    fn the_unsupported_mark_is_a_grey_page_with_a_white_cross() {
+        let size = 128;
+        let pixels = unsupported_rgba(size).unwrap();
+        assert_eq!(pixels.len(), (size * size * 4) as usize);
+        // Pixel (x, y) covers canvas (2x..2x+2, 2y..2y+2).
+        let page = [0x8a, 0x90, 0x9c, 255];
+        let white = [255, 255, 255, 255];
+        for (x, y, expected, what) in [
+            (0, 0, [0, 0, 0, 0], "outside the page"),
+            (100, 12, [0, 0, 0, 0], "the cut corner"),
+            (64, 20, page, "page"),
+            (30, 110, page, "page, beside the cross"),
+            (86, 26, [0xc3, 0xc7, 0xcf, 255], "fold"),
+            (64, 75, white, "where the bars cross"),
+            (48, 59, white, "one bar"),
+            (80, 59, white, "the other bar"),
+            (64, 55, page, "between the bars"),
+        ] {
+            assert_eq!(pixel(&pixels, size, x, y), expected, "{what}");
+        }
+        assert_eq!(unsupported_rgba(0), None);
+        // Not the application icon.
+        assert_ne!(pixels, rgba(size).unwrap());
+    }
+
+    #[test]
+    fn the_unsupported_mark_is_built_once() {
+        use iced::widget::image::Handle;
+
+        let mark = unsupported_file().expect("the mark");
+        assert_eq!(mark, unsupported_file().unwrap(), "the same image");
+        let expected = unsupported_rgba(UNSUPPORTED_SIZE).unwrap();
+        assert!(matches!(
+            &mark,
+            Handle::Rgba { width, height, pixels, .. }
+                if (*width, *height) == (UNSUPPORTED_SIZE, UNSUPPORTED_SIZE)
+                    && pixels.as_ref() == expected.as_slice()
+        ));
     }
 
     /// The installed icon files match this code. `MAHKU_WRITE_ICONS=1`
