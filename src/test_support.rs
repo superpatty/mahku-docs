@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
+use iced::keyboard::{self, Key, Modifiers, key::Named};
 use iced::window::raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, WindowHandle,
 };
@@ -514,18 +515,74 @@ pub fn settle(app: &mut App, task: Task<Message>) -> bool {
     exited
 }
 
+/// The clipboard the widgets of a [`Harness`] see: text in memory, never
+/// the system's clipboard.
+struct FakeClipboard {
+    text: Option<String>,
+    writes: Vec<String>,
+}
+
+impl clipboard::Clipboard for FakeClipboard {
+    fn read(&self, kind: clipboard::Kind) -> Option<String> {
+        assert_eq!(kind, clipboard::Kind::Standard, "only the standard one");
+        self.text.clone()
+    }
+
+    fn write(&mut self, kind: clipboard::Kind, contents: String) {
+        assert_eq!(kind, clipboard::Kind::Standard, "only the standard one");
+        self.text = Some(contents.clone());
+        self.writes.push(contents);
+    }
+}
+
+/// A key press as the window system reports it: `key` with `modifiers`
+/// held, and the text the key produces (the character, unless Ctrl, Alt or
+/// the logo key is held; a control character for Enter, Tab, Backspace,
+/// Delete and Esc; nothing for the keys that move the cursor).
+pub fn key_press(key: impl Into<Key>, modifiers: Modifiers) -> Event {
+    let key = key.into();
+    let held = modifiers.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::LOGO);
+    let text = match &key {
+        Key::Character(c) if !held => Some(c.as_str()),
+        Key::Named(Named::Enter) => Some("\r"),
+        Key::Named(Named::Tab) => Some("\t"),
+        Key::Named(Named::Backspace) => Some("\u{8}"),
+        Key::Named(Named::Delete) => Some("\u{7f}"),
+        Key::Named(Named::Escape) => Some("\u{1b}"),
+        _ => None,
+    };
+    Event::Keyboard(keyboard::Event::KeyPressed {
+        text: text.map(Into::into),
+        modified_key: key.clone(),
+        key,
+        physical_key: keyboard::key::Physical::Unidentified(
+            keyboard::key::NativeCode::Unidentified,
+        ),
+        location: keyboard::Location::Standard,
+        modifiers,
+        repeat: false,
+    })
+}
+
 /// Drives an app through its real view, like the runtime does and unlike
 /// the one-shot `iced_test` simulator: widget state (such as focus) survives
 /// between frames, the view is rebuilt after every message, widget
 /// operations from tasks (focus, select all, "is it focused?") are applied,
 /// and each event also goes through the app's shortcut subscription
 /// ([`App::event_handler`]) with the status the widgets gave it.
+///
+/// The widgets copy to and paste from a clipboard in memory
+/// ([`Harness::clipboard_text`]), never the system's.
 pub struct Harness {
     pub app: App,
     /// Every message the app received through the harness, in order.
     pub sent: Vec<Message>,
-    /// Everything the app's tasks wrote to the standard clipboard, in order.
+    /// Everything written to the standard clipboard, by the app's tasks and
+    /// by its widgets (the editor's copy and cut), in order.
     pub clipboard: Vec<String>,
+    /// What the standard clipboard holds: the last thing written, or what a
+    /// test put there for the widgets to paste.
+    pub clipboard_text: Option<String>,
     renderer: iced::Renderer,
     cache: Option<user_interface::Cache>,
     cursor: mouse::Cursor,
@@ -550,6 +607,7 @@ impl Harness {
             app,
             sent: Vec::new(),
             clipboard: Vec::new(),
+            clipboard_text: None,
             renderer,
             cache: Some(user_interface::Cache::default()),
             cursor: mouse::Cursor::Unavailable,
@@ -608,8 +666,14 @@ impl Harness {
     }
 
     /// Presses and releases `key`; returns the status of the press.
-    pub fn tap_key(&mut self, key: impl Into<iced::keyboard::Key>) -> event::Status {
+    pub fn tap_key(&mut self, key: impl Into<Key>) -> event::Status {
         self.simulate(iced_test::simulator::tap_key(key, None))[0]
+    }
+
+    /// Presses `key` with `modifiers` held (see [`key_press`]); returns the
+    /// status the widgets gave the press.
+    pub fn press(&mut self, key: impl Into<Key>, modifiers: Modifiers) -> event::Status {
+        self.simulate([key_press(key, modifiers)])[0]
     }
 
     /// Feeds `events` one at a time to the widgets and then to the shortcut
@@ -621,16 +685,22 @@ impl Harness {
             let handler = self.app.event_handler();
             let cursor = self.cursor;
             let mut messages = Vec::new();
+            let mut clipboard = FakeClipboard {
+                text: self.clipboard_text.take(),
+                writes: std::mem::take(&mut self.clipboard),
+            };
             let status = self.with_ui(|ui, renderer| {
                 let (_, statuses) = ui.update(
                     std::slice::from_ref(&event),
                     cursor,
                     renderer,
-                    &mut clipboard::Null,
+                    &mut clipboard,
                     &mut messages,
                 );
                 statuses[0]
             });
+            self.clipboard_text = clipboard.text;
+            self.clipboard = clipboard.writes;
             messages.extend(handler(event, status, self.window));
             for message in messages {
                 self.send(message);
@@ -638,6 +708,14 @@ impl Harness {
             statuses.push(status);
         }
         statuses
+    }
+
+    /// Gives the widget `id` keyboard focus, as a focus task does.
+    pub fn focus(&mut self, id: &'static str) {
+        // A frame first: on its second frame a pane grid replaces the state
+        // of its panes, and the focus of a widget in them with it.
+        self.with_ui(|_, _| ());
+        self.operate(Box::new(widget::operation::focusable::focus(id.into())));
     }
 
     /// Applies `message` and runs its tasks to completion.
@@ -656,7 +734,10 @@ impl Harness {
                     Action::Clipboard(runtime_clipboard::Action::Write {
                         target: clipboard::Kind::Standard,
                         contents,
-                    }) => self.clipboard.push(contents),
+                    }) => {
+                        self.clipboard_text = Some(contents.clone());
+                        self.clipboard.push(contents);
+                    }
                     Action::Window(window::Action::GetLatest(reply)) => {
                         reply.send(None).unwrap();
                     }

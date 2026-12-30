@@ -26,6 +26,20 @@ First version. Nothing has been published yet.
   (`.png`, `.zip`) stay unsupported and no file is read whole to classify it. Editing,
   saving, the unsaved-changes prompt and hot exit work as for Markdown. The Open dialog
   has a "Plain text" filter and the sidebar tags these files `TXT`.
+- The editor has the keys of a standard text editor, the same for Markdown and plain
+  text. Undo and redo (Ctrl+Z; Ctrl+Y or Ctrl+Shift+Z): typing is undone a word at a
+  time, a run of Backspace or Delete presses, a paste, a cut, a deleted word and an
+  indent each in one step, and the caret and selection go back where they were. Undoing
+  back to the text of the file clears "Modified"; the history holds the last 1000 steps
+  and at most 8 MiB of changed text, and starts empty when a file is opened, loaded
+  again from disk, or restored after a restart. Ctrl+Backspace and Ctrl+Delete delete
+  to the start and the end of the word. Tab inserts a tab character, or indents the
+  selected lines; Shift+Tab outdents by a tab or up to 4 spaces. Ctrl+Insert,
+  Shift+Insert and Shift+Delete copy, paste and cut on Linux and Windows. Moving and
+  selecting (arrows, Home/End, Page Up/Down, by word and to the ends of the document
+  with Ctrl, extending the selection with Shift), Ctrl+A and Ctrl+C / Ctrl+X / Ctrl+V
+  with the system clipboard already worked and are now covered by tests. On macOS, Cmd
+  replaces Ctrl for the commands and Option for the keys that work by word.
 - Read-only PDF viewer rendered with PDFium, loaded at runtime: continuous scrolling,
   page navigation (Page Up/Down, Home/End, arrow keys), zoom from 25% to 500% and fit
   width, background rendering at the screen's scale factor with a bounded page cache.

@@ -11,6 +11,10 @@
 //!   open a folder, collapse or restore the sidebar. F5 refreshes the folder. Ctrl + `=` (or `+`) / `-` / `0`: zoom the PDF in,
 //!   out, or to fit the width. These work while the editor has focus: the
 //!   editor's key binding ([`editor_binding`]) leaves them alone.
+//! - The keys of the editor itself are not handled here: the editor widget
+//!   takes them while it has focus, through [`editor_binding`] (see there
+//!   for the list). None of them is an application shortcut, so none does
+//!   anything while the editor does not have focus or another screen shows.
 //! - PageDown / PageUp / Home / End: next, previous, first and last PDF page,
 //!   when no widget handled the key (the editor uses them for the cursor).
 //!   Up / Down scroll the PDF a little, likewise.
@@ -41,6 +45,7 @@ use iced::widget::text_editor;
 use iced::{mouse, touch, window};
 
 use crate::app::Message;
+use crate::markdown_doc::EditCommand;
 
 /// Maps a runtime event to a shortcut message, if it is one.
 ///
@@ -221,14 +226,93 @@ pub fn command(key: &Key, physical_key: Physical, modifiers: Modifiers) -> Optio
     }
 }
 
-/// The text editor's key binding: iced's default, except that application
-/// commands are left for [`from_event`] instead of being typed or consumed.
+/// Whether Ctrl+Insert, Shift+Insert and Shift+Delete copy, paste and cut
+/// in the editor: everywhere but on macOS, whose keyboards have no Insert
+/// key and where Shift with the forward Delete key deletes.
+pub const INSERT_AND_DELETE_USE_THE_CLIPBOARD: bool = !cfg!(target_os = "macos");
+
+/// The text editor's key binding, while it has focus.
+///
+/// Application commands ([`command`]) are left for [`from_event`] instead
+/// of being typed or consumed. The keys iced's editor does not bind, or
+/// binds to something else, are bound here (`editing_binding`). The rest
+/// is iced's default ([`text_editor::Binding::from_key_press`]):
+///
+/// - Left, Right, Up, Down, Home, End, Page Up and Page Down move the
+///   caret; with Ctrl (Option on macOS), Left and Right move by word and
+///   Home and End to the start and the end of the document. On macOS,
+///   Cmd+Left and Cmd+Right are Home and End.
+/// - The same keys with Shift extend the selection instead.
+/// - Ctrl+A selects everything; Ctrl+C, Ctrl+X and Ctrl+V copy, cut and
+///   paste with the system clipboard (Cmd on macOS).
+/// - Characters are typed; Enter, Backspace and Delete do what they say;
+///   Esc lets go of the focus.
 #[must_use]
 pub fn editor_binding(press: text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
     if command(&press.key, press.physical_key, press.modifiers).is_some() {
         return None;
     }
-    text_editor::Binding::from_key_press(press)
+    editing_binding(&press).or_else(|| text_editor::Binding::from_key_press(press))
+}
+
+/// The editor keys that are not iced's defaults, while the editor has
+/// focus:
+///
+/// - Ctrl+Z undoes; Ctrl+Y and Ctrl+Shift+Z redo (Cmd on macOS). Letters
+///   are matched by their Latin equivalent, like the application commands.
+/// - Ctrl+Backspace and Ctrl+Delete (Option on macOS) delete to the start
+///   and to the end of the word. iced deletes a single character.
+/// - Tab types a tab or indents the selected lines, Shift+Tab outdents.
+///   iced ignores Tab. Tab with Ctrl, Alt or the logo key is left alone.
+/// - Ctrl+Insert, Shift+Insert and Shift+Delete copy, paste and cut, as
+///   they do in most programs on Linux and Windows. Not on macOS
+///   ([`INSERT_AND_DELETE_USE_THE_CLIPBOARD`]).
+fn editing_binding(press: &text_editor::KeyPress) -> Option<text_editor::Binding<Message>> {
+    use text_editor::Binding;
+
+    if !matches!(press.status, text_editor::Status::Focused { .. }) {
+        return None;
+    }
+    let modifiers = press.modifiers;
+    let clipboard = INSERT_AND_DELETE_USE_THE_CLIPBOARD;
+    let edit = |command| Some(Binding::Custom(Message::EditCommand(command)));
+
+    if modifiers.command() && !modifiers.alt() {
+        let latin = press.key.to_latin(press.physical_key);
+        match (latin.map(|c| c.to_ascii_lowercase()), modifiers.shift()) {
+            (Some('z'), false) => return edit(EditCommand::Undo),
+            (Some('z'), true) | (Some('y'), false) => return edit(EditCommand::Redo),
+            _ => {}
+        }
+    }
+
+    // The keypad's Delete types a decimal separator while Num Lock is on.
+    let types = press
+        .text
+        .as_deref()
+        .is_some_and(|text| !text.chars().all(char::is_control));
+    let Key::Named(named) = press.key.as_ref() else {
+        return None;
+    };
+    match named {
+        Named::Backspace if modifiers.jump() => edit(EditCommand::DeleteWordLeft),
+        Named::Delete if modifiers.jump() && !types => edit(EditCommand::DeleteWordRight),
+        Named::Delete if clipboard && modifiers.shift() && !types => Some(Binding::Cut),
+        Named::Insert if clipboard && modifiers.shift() && !modifiers.command() => {
+            Some(Binding::Paste)
+        }
+        Named::Insert if clipboard && modifiers.command() && !modifiers.shift() => {
+            Some(Binding::Copy)
+        }
+        Named::Tab if !modifiers.intersects(Modifiers::CTRL | Modifiers::ALT | Modifiers::LOGO) => {
+            edit(if modifiers.shift() {
+                EditCommand::Outdent
+            } else {
+                EditCommand::Indent
+            })
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
@@ -715,5 +799,241 @@ mod tests {
             editor_binding(key_press(F11, Modifiers::empty(), None)),
             None
         );
+    }
+
+    /// The key that widens a motion to a word: Ctrl, or Option on macOS.
+    const JUMP: Modifiers = if cfg!(target_os = "macos") {
+        Modifiers::ALT
+    } else {
+        Modifiers::CTRL
+    };
+
+    fn edit(command: EditCommand) -> text_editor::Binding<Message> {
+        text_editor::Binding::Custom(Message::EditCommand(command))
+    }
+
+    #[test]
+    fn editor_undoes_and_redoes() {
+        let command = Modifiers::COMMAND;
+        let shift = command | Modifiers::SHIFT;
+        // With the text Linux reports (a control character) and without.
+        for text in [None, Some("\u{1a}")] {
+            assert_eq!(
+                editor_binding(key_press(letter("z"), command, text)),
+                Some(edit(EditCommand::Undo))
+            );
+            assert_eq!(
+                editor_binding(key_press(letter("z"), shift, text)),
+                Some(edit(EditCommand::Redo))
+            );
+            assert_eq!(
+                editor_binding(key_press(letter("Z"), shift, text)),
+                Some(edit(EditCommand::Redo)),
+                "Caps Lock, or a system that reports the shifted letter"
+            );
+            assert_eq!(
+                editor_binding(key_press(letter("y"), command, text)),
+                Some(edit(EditCommand::Redo))
+            );
+        }
+
+        // By the place of the key on a layout without Latin letters.
+        let cyrillic = text_editor::KeyPress {
+            physical_key: Physical::Code(Code::KeyZ),
+            ..key_press(letter("я"), command, None)
+        };
+        assert_eq!(editor_binding(cyrillic), Some(edit(EditCommand::Undo)));
+
+        // Not with Alt (AltGr is Ctrl+Alt on Windows), not with Shift+Y,
+        // and not without the command key.
+        for (key, modifiers) in [
+            ("z", command | Modifiers::ALT),
+            ("y", command | Modifiers::ALT),
+            ("y", shift),
+        ] {
+            assert_eq!(
+                editor_binding(key_press(letter(key), modifiers, None)),
+                None,
+                "{key} with {modifiers:?}"
+            );
+        }
+        assert_eq!(
+            editor_binding(key_press(letter("z"), Modifiers::empty(), Some("z"))),
+            Some(text_editor::Binding::Insert('z'))
+        );
+    }
+
+    #[test]
+    fn editor_deletes_by_word() {
+        let backspace = Key::Named(Named::Backspace);
+        let delete = Key::Named(Named::Delete);
+        for text in [None, Some("\u{8}"), Some("\u{7f}")] {
+            assert_eq!(
+                editor_binding(key_press(backspace.clone(), JUMP, text)),
+                Some(edit(EditCommand::DeleteWordLeft))
+            );
+            assert_eq!(
+                editor_binding(key_press(delete.clone(), JUMP, text)),
+                Some(edit(EditCommand::DeleteWordRight))
+            );
+        }
+        assert_eq!(
+            editor_binding(key_press(backspace.clone(), JUMP | Modifiers::SHIFT, None)),
+            Some(edit(EditCommand::DeleteWordLeft))
+        );
+
+        // Without the modifier they delete a character, as before.
+        assert_eq!(
+            editor_binding(key_press(backspace, Modifiers::empty(), Some("\u{8}"))),
+            Some(text_editor::Binding::Backspace)
+        );
+        assert_eq!(
+            editor_binding(key_press(
+                delete.clone(),
+                Modifiers::empty(),
+                Some("\u{7f}")
+            )),
+            Some(text_editor::Binding::Delete)
+        );
+
+        // The keypad's Delete with Num Lock on types its character.
+        for modifiers in [JUMP, Modifiers::SHIFT, Modifiers::empty()] {
+            assert_eq!(
+                editor_binding(key_press(delete.clone(), modifiers, Some("."))),
+                Some(text_editor::Binding::Insert('.')),
+                "{modifiers:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn editor_copies_cuts_and_pastes_with_insert_and_delete() {
+        use text_editor::Binding;
+
+        let insert = Key::Named(Named::Insert);
+        let delete = Key::Named(Named::Delete);
+        let binding =
+            |key: &Key, modifiers| editor_binding(key_press(key.clone(), modifiers, None));
+
+        // Not on macOS, where Shift does not change what Delete does.
+        let on = INSERT_AND_DELETE_USE_THE_CLIPBOARD;
+        assert_eq!(on, !cfg!(target_os = "macos"));
+        assert_eq!(
+            binding(&insert, Modifiers::COMMAND),
+            on.then_some(Binding::Copy)
+        );
+        assert_eq!(
+            binding(&insert, Modifiers::SHIFT),
+            on.then_some(Binding::Paste)
+        );
+        assert_eq!(
+            binding(&delete, Modifiers::SHIFT),
+            Some(if on { Binding::Cut } else { Binding::Delete })
+        );
+
+        // Insert alone, or with both, is nothing.
+        assert_eq!(binding(&insert, Modifiers::empty()), None);
+        assert_eq!(
+            binding(&insert, Modifiers::COMMAND | Modifiers::SHIFT),
+            None
+        );
+
+        // The letters still do it.
+        for (key, expected) in [
+            ("c", Binding::Copy),
+            ("x", Binding::Cut),
+            ("v", Binding::Paste),
+            ("a", Binding::SelectAll),
+        ] {
+            assert_eq!(
+                editor_binding(key_press(letter(key), Modifiers::COMMAND, None)),
+                Some(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn editor_indents_and_outdents_with_tab() {
+        let tab = Key::Named(Named::Tab);
+        assert_eq!(
+            editor_binding(key_press(tab.clone(), Modifiers::empty(), Some("\t"))),
+            Some(edit(EditCommand::Indent))
+        );
+        for text in [None, Some("\t")] {
+            assert_eq!(
+                editor_binding(key_press(tab.clone(), Modifiers::SHIFT, text)),
+                Some(edit(EditCommand::Outdent))
+            );
+        }
+        // Switching windows or tabs is not the editor's.
+        for held in [Modifiers::CTRL, Modifiers::ALT, Modifiers::LOGO] {
+            for modifiers in [held, held | Modifiers::SHIFT] {
+                assert_eq!(
+                    editor_binding(key_press(tab.clone(), modifiers, None)),
+                    None,
+                    "{modifiers:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn editor_keys_need_the_focus() {
+        for (key, modifiers) in [
+            (letter("z"), Modifiers::COMMAND),
+            (letter("y"), Modifiers::COMMAND),
+            (Key::Named(Named::Backspace), JUMP),
+            (Key::Named(Named::Delete), JUMP),
+            (Key::Named(Named::Delete), Modifiers::SHIFT),
+            (Key::Named(Named::Insert), Modifiers::SHIFT),
+            (Key::Named(Named::Insert), Modifiers::COMMAND),
+            (Key::Named(Named::Tab), Modifiers::empty()),
+            (Key::Named(Named::Tab), Modifiers::SHIFT),
+        ] {
+            for status in [text_editor::Status::Active, text_editor::Status::Hovered] {
+                let press = text_editor::KeyPress {
+                    status,
+                    ..key_press(key.clone(), modifiers, None)
+                };
+                assert_eq!(editor_binding(press), None, "{key:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn editor_keys_are_not_application_shortcuts() {
+        // Captured by the editor or not, none of them does anything to the
+        // window or to a PDF.
+        for (key, modifiers) in [
+            (letter("z"), Modifiers::COMMAND),
+            (letter("z"), Modifiers::COMMAND | Modifiers::SHIFT),
+            (letter("y"), Modifiers::COMMAND),
+            (letter("a"), Modifiers::COMMAND),
+            (letter("c"), Modifiers::COMMAND),
+            (letter("x"), Modifiers::COMMAND),
+            (letter("v"), Modifiers::COMMAND),
+            (Key::Named(Named::Backspace), JUMP),
+            (Key::Named(Named::Delete), JUMP),
+            (Key::Named(Named::Delete), Modifiers::SHIFT),
+            (Key::Named(Named::Insert), Modifiers::SHIFT),
+            (Key::Named(Named::Insert), Modifiers::COMMAND),
+            (Key::Named(Named::Tab), Modifiers::empty()),
+            (Key::Named(Named::Tab), Modifiers::SHIFT),
+            (Key::Named(Named::ArrowLeft), JUMP),
+            (Key::Named(Named::ArrowRight), JUMP | Modifiers::SHIFT),
+            (Key::Named(Named::Home), JUMP),
+            (Key::Named(Named::End), JUMP | Modifiers::SHIFT),
+            (Key::Named(Named::Home), Modifiers::SHIFT),
+            (Key::Named(Named::PageDown), Modifiers::SHIFT),
+            (Key::Named(Named::ArrowDown), Modifiers::SHIFT),
+        ] {
+            for status in [Ignored, Captured] {
+                assert_eq!(
+                    shortcut(press(key.clone(), modifiers, false), status),
+                    None,
+                    "{key:?} with {modifiers:?}"
+                );
+            }
+        }
     }
 }

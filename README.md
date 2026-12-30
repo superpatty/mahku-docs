@@ -56,14 +56,17 @@ Markdown:
   are `\n`. Files must be UTF-8; anything else is refused with an error rather than
   converted.
 - Recognized extensions: `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`.
+- The editor has the keys of a standard text editor: selecting with Shift, moving and
+  deleting by word, copy, cut and paste with the system clipboard, undo and redo, Tab
+  and Shift+Tab. See [In the editor](#in-the-editor).
 
 Plain text:
 
 - Any text file that is not Markdown or PDF opens in the editor alone: no preview and no
   view modes, and nothing in it is read as Markdown.
-- Editing and saving work as for Markdown: Save and Save As, `*` and "Modified" for
-  unsaved changes, the prompt before a document with unsaved changes is replaced or
-  closed, [hot exit](#hot-exit), and byte-for-byte saving.
+- Editing and saving work as for Markdown: the same [editor keys](#in-the-editor), Save
+  and Save As, `*` and "Modified" for unsaved changes, the prompt before a document with
+  unsaved changes is replaced or closed, [hot exit](#hot-exit), and byte-for-byte saving.
 - What counts as text is decided by the file's content, not by a list of extensions: a
   file is plain text when its first 8 KiB are valid UTF-8 with no NUL byte. So `.csv`,
   `.json`, `.yaml`, `.toml`, `.xml`, `.ini`, `.conf`, source files and files without an
@@ -332,7 +335,50 @@ On macOS, use Cmd instead of Ctrl.
 The Ctrl shortcuts, F5 and F11 work while the editor has focus. Page Down/Up, Home/End,
 Down/Up and Esc go to the editor first when it has focus (they move the cursor; Esc
 releases focus) and act on the window otherwise. Holding a key down does not repeat a
-shortcut.
+shortcut. The editor's own keys are listed under [In the editor](#in-the-editor).
+
+### In the editor
+
+These work in the editor while it has focus (click in it), the same for Markdown and
+plain text. On macOS, use Cmd instead of Ctrl for copy, cut, paste, select all, undo and
+redo, and Option instead of Ctrl for the keys that work by word or go to the ends of the
+document.
+
+| Key | Action |
+|-----|--------|
+| Left / Right / Up / Down | Move the caret |
+| Ctrl+Left / Ctrl+Right | Move to the previous / next word |
+| Home / End | Move to the start / end of the line |
+| Ctrl+Home / Ctrl+End | Move to the start / end of the document |
+| Page Up / Page Down | Move a screen up / down |
+| Shift + any of the keys above | Extend the selection instead (Ctrl+Shift+Left selects by word, Ctrl+Shift+End to the end of the document) |
+| Ctrl+A | Select everything |
+| Ctrl+C / Ctrl+X / Ctrl+V | Copy / cut / paste, with the system clipboard |
+| Ctrl+Insert / Shift+Delete / Shift+Insert | Copy / cut / paste (not on macOS) |
+| Ctrl+Z | Undo |
+| Ctrl+Y or Ctrl+Shift+Z | Redo |
+| Backspace / Delete | Delete the character before / after the caret, or the selection |
+| Ctrl+Backspace / Ctrl+Delete | Delete to the start / end of the word, or the selection |
+| Enter | Start a new line |
+| Tab | Insert a tab character; with a selection that spans lines, indent those lines by a tab |
+| Shift+Tab | Outdent the line, or every line of the selection: one tab, or up to 4 spaces |
+| Esc | Let go of the editor's focus |
+
+Undo and redo:
+
+- One undo takes back one step. Typing is a step per word (the word and the spaces or
+  line breaks typed after it); a run of Backspace or of Delete presses is one step;
+  a paste, a cut, a deleted word or selection and an indent are each one step. Moving
+  the caret or saving ends the step, so what you type after that is undone separately.
+- Undo puts the caret and the selection back where they were before the step.
+- Redo is available until the next edit: editing after an undo drops what was undone.
+- Undoing back to the text of the file clears "Modified" and the `*` in the title.
+  Saving keeps the history: undoing past a save marks the document modified again,
+  because the file then holds the newer text.
+- The history holds the last 1000 steps and at most 8 MiB of changed text; older steps
+  are forgotten first. It belongs to the open document: opening a file, loading it again
+  from disk, or restarting the app (see [Hot exit](#hot-exit)) starts with an empty
+  history.
 
 While you type a PDF zoom percentage, Enter, Tab and Shift+Tab apply it, Esc cancels
 the typing (it does not leave fullscreen), Left/Right/Home/End move the cursor in the
@@ -396,6 +442,8 @@ view mode and cursor where you left them.
 - **When it is removed.** Saving the document, discarding it from the New/Open/Close
   prompt, closing it (Ctrl+W), or undoing every change removes the kept copy. An empty
   new document keeps nothing. After closing the document, the next start is empty.
+- **Undo.** The kept copy is the text, not the undo history: a restored document has
+  its unsaved text, and nothing to undo until you edit it again.
 - **Edited files.** If the file changed on disk after your edits were kept, a bar says
   so: keep your unsaved edits, or load the version on disk. If the file was deleted,
   your edits are shown and saving creates it again.

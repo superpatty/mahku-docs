@@ -139,6 +139,19 @@ Keys (Cmd instead of Ctrl on macOS):
   Ctrl+0                Fit the PDF to the window width
   F11                   Toggle fullscreen
   Esc                   Leave fullscreen
+
+Keys in the editor (Cmd, and Option for words, instead of Ctrl on macOS):
+  Ctrl+Z                Undo
+  Ctrl+Y, Ctrl+Shift+Z  Redo
+  Ctrl+C, Ctrl+X        Copy, cut
+  Ctrl+V                Paste
+  Ctrl+A                Select everything
+  Ctrl+Left, Ctrl+Right Previous, next word
+  Ctrl+Home, Ctrl+End   Start, end of the document
+  Shift+arrows, ...     Extend the selection with any key that moves
+  Ctrl+Backspace        Delete to the start of the word
+  Ctrl+Delete           Delete to the end of the word
+  Tab, Shift+Tab        Insert a tab or indent the selection, outdent
 ",
         name = crate::APP_NAME,
         version = env!("CARGO_PKG_VERSION"),
@@ -297,6 +310,11 @@ mod tests {
         assert!(help.contains("F11"));
         assert!(help.contains("Ctrl+Shift+S"));
         assert!(help.contains("Ctrl+W                Close the document"));
+        assert!(help.contains("Keys in the editor"));
+        assert!(help.contains("Ctrl+Z                Undo"));
+        assert!(help.contains("Ctrl+Y, Ctrl+Shift+Z  Redo"));
+        assert!(help.contains("Ctrl+Backspace        Delete to the start of the word"));
+        assert!(help.contains("Tab, Shift+Tab        Insert a tab"));
         assert_eq!(version(), format!("mahku {}", crate::version::full()));
     }
 }

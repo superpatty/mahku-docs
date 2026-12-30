@@ -60,6 +60,17 @@
 //! read to find out; that happens in a task, and [`Message::Classified`]
 //! brings the answer back.
 //!
+//! # Editing
+//!
+//! The editor widget turns the keys it knows into [`Message::Edit`] with
+//! one editor action each, and reads and writes the clipboard itself. The
+//! keys it does not know (undo, redo, deleting a word, Tab and Shift+Tab)
+//! are bound in [`shortcuts::editor_binding`] to [`Message::EditCommand`].
+//! Both go to the open [`MarkdownDoc`], which owns the text and its undo
+//! history; neither does anything on another screen. An undo or redo is an
+//! edit to everything else here: the session is written after it like after
+//! typing, and the document is clean again when its text is the saved text.
+//!
 //! # Files the application cannot open
 //!
 //! The sidebar lists them too, marked. A double click on one
@@ -107,7 +118,7 @@ use crate::cli::Options;
 use crate::document::{DocId, Document, DocumentKind};
 use crate::file_io::{self, FileError};
 use crate::folder::{self, Folder, FolderId, Listing};
-use crate::markdown_doc::MarkdownDoc;
+use crate::markdown_doc::{EditCommand, MarkdownDoc};
 use crate::pdf_doc::{PageImage, PdfDoc};
 use crate::pdf_engine::{PageSize, PdfEngine, PdfError};
 use crate::pdf_view::{PDF_SCROLL_ID, ZOOM_INPUT_ID};
@@ -175,6 +186,9 @@ pub enum Message {
 
     /// The user edited (or moved around in) the editor.
     Edit(text_editor::Action),
+    /// An editing key that is more than one editor action was pressed in
+    /// the editor: undo, redo, deleting a word, Tab or Shift+Tab.
+    EditCommand(EditCommand),
     /// The user dragged the divider between editor and preview.
     PaneResized(pane_grid::Split, f32),
     /// Show the given panes.
@@ -976,6 +990,15 @@ impl App {
                     if is_edit || doc.is_dirty() {
                         self.session_changed(false);
                     }
+                }
+                Task::none()
+            }
+            Message::EditCommand(command) => {
+                if let Screen::Markdown(doc) = &mut self.screen {
+                    doc.command(command);
+                    // An edit like any other: undoing back to the saved
+                    // text leaves nothing to store.
+                    self.session_changed(false);
                 }
                 Task::none()
             }
@@ -1978,6 +2001,9 @@ mod unsupported_tests;
 
 #[cfg(test)]
 mod about_tests;
+
+#[cfg(test)]
+mod editor_keys_tests;
 
 #[cfg(test)]
 #[allow(

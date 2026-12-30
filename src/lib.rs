@@ -12,6 +12,7 @@ pub mod cli;
 pub mod document;
 pub mod file_io;
 pub mod folder;
+pub mod history;
 pub mod icon;
 pub mod markdown_doc;
 pub mod pdf_doc;
