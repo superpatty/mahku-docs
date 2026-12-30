@@ -1,4 +1,5 @@
-//! Hot exit: the unsaved Markdown document survives closing the app.
+//! Hot exit: the unsaved document in the editor (Markdown or plain text)
+//! survives closing the app.
 //!
 //! The open document's unsaved buffer is kept in one file, `session.json`, in
 //! the per-user state directory (see [`default_dir`]). Closing the window
@@ -197,7 +198,7 @@ impl StoredDoc {
     pub fn display_name(&self) -> String {
         self.path.as_deref().map_or_else(
             || crate::markdown_doc::UNTITLED.to_owned(),
-            |path| crate::document::Document::new(path).display_name(),
+            crate::document::display_name,
         )
     }
 }
@@ -579,8 +580,9 @@ pub enum Startup {
 }
 
 /// Opens the session in `dir`: takes the lock, loads the stored buffer and
-/// checks it against its file, and loads the remembered sidebar. `file` is the Markdown file from the command
-/// line, if any, to tell whether the buffer belongs to it.
+/// checks it against its file, and loads the remembered sidebar. `file` is
+/// the Markdown or plain text file from the command line, if any, to tell
+/// whether the buffer belongs to it.
 ///
 /// Unusable data is moved aside and reported in the notice. If it cannot be
 /// moved, the session is not used at all, so it is never overwritten.

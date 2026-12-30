@@ -31,7 +31,7 @@ fn notes() -> (tempfile::TempDir, PathBuf) {
     for (name, contents) in [
         ("b.md", "# B\n"),
         ("A.pdf", "%PDF"),
-        ("image.png", "png"),
+        ("image.png", "\0png"),
         (".hidden.md", "hidden"),
         ("sub/inner.md", "inner"),
         ("sub/deeper/x.md", "x"),
@@ -92,7 +92,7 @@ fn a_folder_on_the_command_line_opens_in_the_sidebar() {
     assert!(matches!(app.screen(), Screen::Empty), "no document");
     assert!(app.error().is_none());
     assert!(!app.sidebar_collapsed());
-    // Folders first, then Markdown and PDF only; hidden names left out.
+    // Folders first, then documents only; binary and hidden files left out.
     assert_eq!(rows(&app), vec!["empty", "sub", "A.pdf", "b.md"]);
 }
 

@@ -116,8 +116,8 @@ pub fn help() -> String {
 Usage: {bin} [OPTIONS] [PATH]
 
 Arguments:
-  [PATH]  Markdown (.md) or PDF (.pdf) document to open, or a folder to show
-          in the sidebar
+  [PATH]  Markdown (.md), PDF (.pdf) or plain text document to open, or
+          a folder to show in the sidebar
 
 Options:
   -f, --fullscreen  Start in fullscreen mode
@@ -289,6 +289,7 @@ mod tests {
         assert!(help.starts_with(&format!("Mahku Docs {}", env!("CARGO_PKG_VERSION"))));
         assert!(help.contains("Usage: mahku [OPTIONS] [PATH]"));
         assert!(help.contains("a folder to show"));
+        assert!(help.contains("Markdown (.md), PDF (.pdf) or plain text document"));
         assert!(help.contains("Ctrl+Shift+O          Open a folder"));
         assert!(help.contains("Ctrl+B                Collapse or restore the sidebar"));
         assert!(help.contains("F5"));

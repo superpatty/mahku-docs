@@ -2,7 +2,7 @@
 //!
 //! The panel shows the folder's name, Refresh and Close Folder buttons, a
 //! note when the folder is not watched, and the tree: folders (`▸` closed,
-//! `▾` open) and documents, tagged `MD` or `PDF`. The open document is
+//! `▾` open) and documents, tagged `MD`, `PDF` or `TXT`. The open document is
 //! highlighted. Names are cut off at the panel's edge rather than wrapped,
 //! and the tree scrolls. A thin handle on the panel's right edge resizes it;
 //! while it is dragged, [`drag_event`] follows the pointer anywhere in the
@@ -54,7 +54,7 @@ pub const REFRESH: &str = "Refresh";
 pub const SIDEBAR: &str = "Sidebar";
 
 /// Shown for a folder with nothing to list.
-pub const NO_DOCUMENTS: &str = "No Markdown or PDF files or subfolders here.";
+pub const NO_DOCUMENTS: &str = "No Markdown, PDF or text files or subfolders here.";
 
 /// Shown inside an expanded subfolder with nothing to list.
 pub const EMPTY_SUBFOLDER: &str = "Nothing to show";
@@ -73,6 +73,9 @@ pub const MARKDOWN_TAG: &str = "MD";
 
 /// Tag of PDF documents in the tree.
 pub const PDF_TAG: &str = "PDF";
+
+/// Tag of plain text documents in the tree.
+pub const TEXT_TAG: &str = "TXT";
 
 /// Marker of a collapsed folder.
 pub const CLOSED_MARKER: &str = "▸";
@@ -240,6 +243,7 @@ fn entry_row<'a>(
         }
         EntryKind::Markdown => tag(MARKDOWN_TAG, selected),
         EntryKind::Pdf => tag(PDF_TAG, selected),
+        EntryKind::Text => tag(TEXT_TAG, selected),
     };
     let mut label = row![
         space().width(indent(depth)),
@@ -260,7 +264,9 @@ fn entry_row<'a>(
     let message = match entry.kind {
         EntryKind::Folder => Some(Message::ToggleDir(entry.path.clone())),
         EntryKind::LoopingLink => None,
-        EntryKind::Markdown | EntryKind::Pdf => Some(Message::OpenEntry(entry.path.clone())),
+        EntryKind::Markdown | EntryKind::Pdf | EntryKind::Text => {
+            Some(Message::OpenEntry(entry.path.clone()))
+        }
     };
     button(label)
         .width(Fill)
@@ -309,9 +315,11 @@ mod tests {
     fn notes() -> (tempfile::TempDir, PathBuf) {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("notes");
-        for name in ["b.md", "A.pdf", "image.png", ".hidden.md", "sub/inner.md"] {
+        for name in ["b.md", "A.pdf", "todo.txt", ".hidden.md", "sub/inner.md"] {
             touch(&root.join(name), "x");
         }
+        // Binary: not a document.
+        touch(&root.join("image.png"), "\0png");
         fs::create_dir(root.join("empty")).unwrap();
         (dir, root)
     }
@@ -347,8 +355,10 @@ mod tests {
             "inner.md",
             "A.pdf",
             "b.md",
+            "todo.txt",
             MARKDOWN_TAG,
             PDF_TAG,
+            TEXT_TAG,
             OPEN_MARKER,
             CLOSED_MARKER,
             view::PICK_FROM_SIDEBAR,
@@ -425,7 +435,7 @@ mod tests {
         let root = dir.path().join("root");
         fs::create_dir_all(root.join("sub")).unwrap();
         fs::create_dir_all(root.join("bad")).unwrap();
-        touch(&root.join("other.txt"), "x");
+        touch(&root.join("other.bin"), "\0");
 
         let mut folder = Folder::new(&root, [root.join("sub"), root.join("bad")]);
         assert_eq!(shows(&folder, None, &[LOADING]), [true]);
@@ -599,7 +609,7 @@ mod tests {
             ("README.md", "# Field notes\n"),
             ("survey.md", view::SAMPLE),
             ("summary.pdf", "%PDF"),
-            ("map.png", "png"),
+            ("map.png", "\0png"),
             (".git/HEAD", "ref"),
             ("2026/march.md", "x"),
             ("2026/april.md", "x"),

@@ -8,8 +8,12 @@
 //!
 //! # What is listed
 //!
-//! Subfolders and Markdown and PDF files (by extension, see
-//! [`DocumentKind`]). Names starting with a dot are hidden. Folders come
+//! Subfolders and Markdown, PDF and plain text files (see [`DocumentKind`]).
+//! Markdown, PDF and the well-known text formats are recognized by
+//! extension. Any other file is listed as plain text if its content is
+//! text, which [`read_dir`] decides from the first few KiB of the file
+//! ([`SNIFF_LEN`](crate::document::SNIFF_LEN)), never the whole file; binary
+//! files are not listed. Names starting with a dot are hidden. Folders come
 //! first, then files, each in case-insensitive natural order (`2` before
 //! `10`). Names that are not valid Unicode are shown lossily; the entry keeps
 //! the real path, so it still opens.
@@ -67,6 +71,8 @@ pub enum EntryKind {
     Markdown,
     /// A PDF document.
     Pdf,
+    /// A plain text document.
+    Text,
 }
 
 impl EntryKind {
@@ -126,7 +132,9 @@ fn is_hidden(name: &std::ffi::OsStr) -> bool {
 
 /// Lists `dir`, which is `root` or a folder below it in the tree, as the
 /// sidebar shows it: hidden names skipped, only folders and documents,
-/// sorted. Blocking.
+/// sorted. Blocking. Files whose extension does not say what they are have
+/// their first bytes read to tell text from binary (a bounded read each, see
+/// [`DocumentKind::from_path`]).
 ///
 /// `root` is used to detect symlinked folders that loop (see the module
 /// documentation).
@@ -197,6 +205,7 @@ fn document_kind(path: &Path) -> Option<EntryKind> {
     match DocumentKind::from_path(path) {
         DocumentKind::Markdown => Some(EntryKind::Markdown),
         DocumentKind::Pdf => Some(EntryKind::Pdf),
+        DocumentKind::PlainText => Some(EntryKind::Text),
         DocumentKind::Unsupported => None,
     }
 }
@@ -355,7 +364,7 @@ impl Folder {
     /// The folder's name for display.
     #[must_use]
     pub fn name(&self) -> String {
-        crate::document::Document::new(&self.root).display_name()
+        crate::document::display_name(&self.root)
     }
 
     /// The expanded subfolders, in path order.
@@ -616,29 +625,88 @@ mod tests {
             "b.md",
             "A.PDF",
             "notes.markdown",
-            "image.png",
             "README",
             ".hidden.md",
+            ".hidden.txt",
             "zeta/inner.md",
             "Alpha/x.txt",
             ".git/config",
         ] {
             touch(&root.join(name));
         }
+        fs::write(root.join("image.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
         fs::create_dir(root.join("empty")).unwrap();
 
         let listing = read_dir(root, root);
         assert_eq!(
             names(&listing),
-            vec!["Alpha", "empty", "zeta", "A.PDF", "b.md", "notes.markdown"]
+            vec![
+                "Alpha",
+                "empty",
+                "zeta",
+                "A.PDF",
+                "b.md",
+                "notes.markdown",
+                "README"
+            ]
         );
         let entries = listing.unwrap();
         assert_eq!(entries[0].kind, EntryKind::Folder);
         assert_eq!(entries[0].path, root.join("Alpha"));
         assert_eq!(entries[3].kind, EntryKind::Pdf);
         assert_eq!(entries[4].kind, EntryKind::Markdown);
+        assert_eq!(entries[6].kind, EntryKind::Text);
         assert!(entries[0].kind.is_folder());
         assert!(!entries[3].kind.is_folder());
+        assert!(!entries[6].kind.is_folder());
+    }
+
+    #[test]
+    fn text_files_are_listed_and_binary_files_are_not() {
+        use crate::document::SNIFF_LEN;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let files: [(&str, &[u8]); 12] = [
+            ("notes.txt", b"notes"),
+            ("SERVER.LOG", b"12:00 started\n"),
+            ("data.csv", b"a,b\n1,2\n"),
+            ("config.json", b"{}"),
+            ("settings.yaml", b"key: value\n"),
+            ("main.rs", b"fn main() {}\n"),
+            ("LICENSE", b"MIT License\n"),
+            ("Makefile", b"all:\n"),
+            ("empty.dat", b""),
+            ("photo.png", b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR"),
+            ("archive.zip", b"PK\x03\x04\x14\0\0\0\x08\0"),
+            ("latin1.dat", b"caf\xe9"),
+        ];
+        for (name, contents) in files {
+            fs::write(root.join(name), contents).unwrap();
+        }
+        // Only the start of a file is read: what follows it is not seen.
+        let mut long = vec![b'x'; SNIFF_LEN];
+        long.extend_from_slice(&[0, 0xff, 0]);
+        fs::write(root.join("long.out"), long).unwrap();
+
+        let entries = read_dir(root, root).unwrap();
+        let listed: Vec<&str> = entries.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(
+            listed,
+            vec![
+                "config.json",
+                "data.csv",
+                "empty.dat",
+                "LICENSE",
+                "long.out",
+                "main.rs",
+                "Makefile",
+                "notes.txt",
+                "SERVER.LOG",
+                "settings.yaml",
+            ]
+        );
+        assert!(entries.iter().all(|e| e.kind == EntryKind::Text));
     }
 
     #[test]
@@ -686,6 +754,7 @@ mod tests {
             vec![
                 ("elsewhere", EntryKind::Folder),
                 ("sub", EntryKind::Folder),
+                ("dir-named.txt", EntryKind::Text),
                 ("link.md", EntryKind::Markdown),
             ]
         );

@@ -12,14 +12,16 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 
-use crate::document::{MARKDOWN_EXTENSIONS, PDF_EXTENSIONS};
+use crate::document::{DocumentKind, MARKDOWN_EXTENSIONS, PDF_EXTENSIONS, TEXT_EXTENSIONS};
 
 /// A boxed future that can run on iced's executor.
 pub type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
 /// Desktop services the application needs.
 pub trait Platform {
-    /// Asks the user for a document to open; `None` if they cancel.
+    /// Asks the user for a document to open; `None` if they cancel. Any
+    /// file can be picked: what opens is decided from the file itself
+    /// ([`DocumentKind`]).
     fn pick_file_to_open(&self) -> BoxFuture<Option<PathBuf>>;
 
     /// Asks the user for a folder to show in the sidebar; `None` if they
@@ -28,7 +30,9 @@ pub trait Platform {
 
     /// Asks the user where to save a document; `None` if they cancel.
     ///
-    /// `file_name` and `directory` pre-fill the dialog.
+    /// `file_name` and `directory` pre-fill the dialog. `file_name` also
+    /// says what is being saved: a Markdown name, or any other name for
+    /// plain text.
     fn pick_save_path(
         &self,
         file_name: &str,
@@ -45,16 +49,20 @@ pub struct System;
 
 impl Platform for System {
     fn pick_file_to_open(&self) -> BoxFuture<Option<PathBuf>> {
+        // Text files without a well-known extension (or without any, like
+        // LICENSE) are picked under "All files".
         let documents: Vec<&str> = MARKDOWN_EXTENSIONS
             .iter()
             .chain(PDF_EXTENSIONS)
+            .chain(TEXT_EXTENSIONS)
             .copied()
             .collect();
         let picked = rfd::AsyncFileDialog::new()
             .set_title("Open document")
-            .add_filter("Markdown and PDF", &documents)
+            .add_filter("Markdown, PDF and plain text", &documents)
             .add_filter("Markdown", MARKDOWN_EXTENSIONS)
             .add_filter("PDF", PDF_EXTENSIONS)
+            .add_filter("Plain text", TEXT_EXTENSIONS)
             .add_filter("All files", &["*"])
             .pick_file();
         Box::pin(async move { picked.await.map(|file| file.path().to_owned()) })
@@ -72,10 +80,18 @@ impl Platform for System {
         file_name: &str,
         directory: Option<&Path>,
     ) -> BoxFuture<Option<PathBuf>> {
-        let mut dialog = rfd::AsyncFileDialog::new()
-            .set_title("Save Markdown document")
-            .set_file_name(file_name)
-            .add_filter("Markdown", MARKDOWN_EXTENSIONS);
+        let markdown =
+            DocumentKind::from_extension(Path::new(file_name)) == Some(DocumentKind::Markdown);
+        let mut dialog = rfd::AsyncFileDialog::new().set_file_name(file_name);
+        dialog = if markdown {
+            dialog
+                .set_title("Save Markdown document")
+                .add_filter("Markdown", MARKDOWN_EXTENSIONS)
+        } else {
+            // Plain text keeps whatever name it has: no filter that would
+            // hide it or suggest another extension.
+            dialog.set_title("Save text document")
+        };
         if let Some(directory) = directory {
             dialog = dialog.set_directory(directory);
         }
@@ -105,6 +121,8 @@ mod tests {
         drop(system.pick_folder());
         drop(system.pick_save_path("notes.md", Some(Path::new("/tmp"))));
         drop(system.pick_save_path("Untitled.md", None));
+        drop(system.pick_save_path("server.log", Some(Path::new("/tmp"))));
+        drop(system.pick_save_path("LICENSE", None));
         drop(system.open("https://iced.rs"));
     }
 }

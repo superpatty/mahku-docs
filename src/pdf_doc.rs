@@ -230,7 +230,7 @@ impl PdfDoc {
     /// The file name for display, falling back to the full path.
     #[must_use]
     pub fn display_name(&self) -> String {
-        crate::document::Document::new(self.path.clone()).display_name()
+        crate::document::display_name(&self.path)
     }
 
     /// Whether the document is loading, ready or failed.

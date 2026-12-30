@@ -1,12 +1,14 @@
 # Mahku Docs
 
-A native desktop app for Markdown and PDF documents, written in Rust with
+A native desktop app for Markdown, PDF and plain text documents, written in Rust with
 [iced](https://iced.rs).
 
 - **Markdown** opens in a split view: editor on the left, live preview on the right.
 - **PDF** opens read-only in a page viewer rendered with [PDFium](https://pdfium.googlesource.com/pdfium/).
-- **A folder** opens in a sidebar that lists its Markdown and PDF files and subfolders,
-  and follows changes made outside the app.
+- **Plain text** in any format (`.txt`, `.log`, `.csv`, `.json`, source code, a
+  `LICENSE` without an extension) opens in the editor, without a preview.
+- **A folder** opens in a sidebar that lists its Markdown, PDF and text files and
+  subfolders, and follows changes made outside the app.
 - Unsaved work survives closing the window ([hot exit](#hot-exit)).
 
 Runs on Linux, macOS and Windows. Developed and tested first on Ubuntu 26.04
@@ -53,6 +55,23 @@ Markdown:
   converted.
 - Recognized extensions: `.md`, `.markdown`, `.mdown`, `.mkd`, `.mkdn`.
 
+Plain text:
+
+- Any text file that is not Markdown or PDF opens in the editor alone: no preview and no
+  view modes, and nothing in it is read as Markdown.
+- Editing and saving work as for Markdown: Save and Save As, `*` and "Modified" for
+  unsaved changes, the prompt before a document with unsaved changes is replaced or
+  closed, [hot exit](#hot-exit), and byte-for-byte saving.
+- What counts as text is decided by the file's content, not by a list of extensions: a
+  file is plain text when its first 8 KiB are valid UTF-8 with no NUL byte. So `.csv`,
+  `.json`, `.yaml`, `.toml`, `.xml`, `.ini`, `.conf`, source files and files without an
+  extension (`LICENSE`, `Makefile`) all open, and binary files (`.png`, `.zip`) do not.
+  Well-known text extensions (`.txt`, `.log` and the like) skip the check. Only that
+  first part is ever read to decide, however large the file is.
+- Text must be UTF-8. UTF-16 and other encodings count as binary.
+- Saving under a Markdown name (Save As `notes.md`) turns the preview on; saving a
+  Markdown document under another name turns it off.
+
 PDF:
 
 - Pages scroll continuously. The toolbar shows "Page N of M" (the page at the top of
@@ -95,10 +114,11 @@ Open a folder with Ctrl+Shift+O, the Open Folder button (toolbar or empty screen
 from the command line (`mahku path/to/folder`). It shows in a sidebar left of the
 document, on every screen.
 
-- **What is listed.** Subfolders, then Markdown and PDF files (the extensions under
-  [Features](#features)), each sorted case-insensitively with numbers in natural order
-  (`2` before `10`). Files and folders whose names start with a dot are hidden. `MD` and
-  `PDF` tags tell documents apart. An empty folder, or one with nothing to list, says so.
+- **What is listed.** Subfolders, then Markdown, PDF and plain text files (see
+  [Features](#features) for what counts as each), each sorted case-insensitively with
+  numbers in natural order (`2` before `10`). Binary files are not listed. Files and
+  folders whose names start with a dot are hidden. `MD`, `PDF` and `TXT` tags tell
+  documents apart. An empty folder, or one with nothing to list, says so.
 - **Browsing.** Click a folder to expand or collapse it; click a document to open it.
   The open document is highlighted. Opening from the sidebar works like Open: a document
   with unsaved changes asks first (save, discard or cancel). The app still shows one
@@ -244,6 +264,7 @@ Installed: mahku 0.1.0 (c44b77f 2026-12-11)
 ```sh
 mahku                     # empty window, or the document kept by hot exit
 mahku notes.md            # open a Markdown file
+mahku server.log          # open a plain text file
 mahku notes/              # show a folder in the sidebar
 mahku --fullscreen paper.pdf
 ```
@@ -252,8 +273,8 @@ mahku --fullscreen paper.pdf
 Usage: mahku [OPTIONS] [PATH]
 
 Arguments:
-  [PATH]  Markdown (.md) or PDF (.pdf) document to open, or a folder to show
-          in the sidebar
+  [PATH]  Markdown (.md), PDF (.pdf) or plain text document to open, or
+          a folder to show in the sidebar
 
 Options:
   -f, --fullscreen  Start in fullscreen mode
@@ -408,8 +429,11 @@ leaves the machine.
   not supported, in-page `#anchor` links do nothing, and indented code blocks inside
   lists or quotes do not render as code (top-level ones do).
 - **One document per window**, no tabs. Text files must be UTF-8.
-- **Folder sidebar.** One folder at a time. It lists only Markdown and PDF files, with no
-  option to show other files or hidden ones, and has no file operations (new, rename,
+- **Plain text** has no syntax highlighting, and a text file in another encoding
+  (UTF-16, Latin-1) is treated as binary. A file with a well-known text extension that
+  is not UTF-8 text is listed in the sidebar but refused with an error when opened.
+- **Folder sidebar.** One folder at a time. It lists only Markdown, PDF and text files,
+  with no option to show other files or hidden ones, and has no file operations (new, rename,
   delete, move). Only the folders on screen are watched: changes inside a collapsed
   folder show when it is expanded. Network file systems (NFS, SMB) and some virtual ones
   may not report changes; use F5 there. A symlinked folder that leads back into the tree

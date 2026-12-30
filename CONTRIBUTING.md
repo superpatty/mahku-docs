@@ -34,13 +34,14 @@ else lives in the library so it can be tested without a display.
 | `src/version.rs` | The version string: crate version plus the commit stamp from `build.rs`, the commit date in UTC |
 | `src/app.rs` | `App` state, `Message`, `update`, `view`, `subscription` |
 | `src/app/sidebar_tests.rs` | Tests of the folder sidebar's part of `App` (opening, browsing, watching, remembering) |
+| `src/app/plain_text_tests.rs` | Tests of plain text documents in `App` (what opens as plain text, editing, saving, hot exit) |
 | `src/view.rs` | Rendering: toolbar, prompts, empty screen, editor/preview split, placeholders, where the sidebar goes |
 | `src/sidebar.rs` | Rendering of the folder sidebar: header, tree rows, notes, the resize handle and its drag events |
 | `src/folder.rs` | The open folder's tree: lazy directory reads (`read_dir`), sorting, hidden names, symlink loops, expanded folders, stale-read checks |
 | `src/watcher.rs` | Watching the folder: `WatchBackend` trait (real impl: `notify`), the debounce, the stream behind the watch subscription |
 | `src/workspace.rs` | `folder.json`: the remembered folder, expanded subfolders, sidebar collapsed state and width |
-| `src/document.rs` | Document paths and their kind (Markdown, PDF, unsupported) |
-| `src/markdown_doc.rs` | An open Markdown document: editor buffer, saved baseline, dirty state, preview |
+| `src/document.rs` | Document paths and their kind (Markdown, PDF, plain text, unsupported), including the text sniff |
+| `src/markdown_doc.rs` | An open text document, Markdown or plain text: editor buffer, saved baseline, dirty state, preview (Markdown only) |
 | `src/preview.rs` | Markdown preview parsing and settings; where clicked links go |
 | `src/pdf_doc.rs` | An open PDF: page layout, scrolling, current page, zoom, which pages to render, the image cache |
 | `src/pdf_engine.rs` | `PdfEngine` trait (open, render, close) and its types: the seam to the PDF library |

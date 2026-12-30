@@ -1,4 +1,12 @@
-//! An open Markdown document: editor buffer, saved baseline and preview.
+//! An open text document, Markdown or plain text: editor buffer, saved
+//! baseline and, for Markdown, the preview.
+//!
+//! Whether the document is Markdown follows its file name
+//! ([`MarkdownDoc::is_markdown`]): a document that was never saved is
+//! Markdown, a saved one is Markdown if its extension says so and plain text
+//! otherwise. Plain text has no preview, and its text is never parsed as
+//! Markdown. Everything else (editing, dirty tracking, saving, hot exit) is
+//! the same for both.
 //!
 //! The document is dirty when the editor text differs from the text last
 //! loaded or saved, so undoing every change makes it clean again. A document
@@ -15,6 +23,7 @@ use std::path::{Path, PathBuf};
 use iced::widget::{markdown, text_editor};
 
 pub use crate::document::DocId;
+use crate::document::{self, DocumentKind};
 use crate::preview;
 
 /// The name shown for a document that has never been saved.
@@ -23,7 +32,8 @@ pub const UNTITLED: &str = "Untitled";
 /// The file name suggested when saving an untitled document.
 pub const UNTITLED_FILE_NAME: &str = "Untitled.md";
 
-/// An open Markdown document.
+/// An open text document: Markdown, or plain text (see the module
+/// documentation).
 #[derive(Debug)]
 pub struct MarkdownDoc {
     id: DocId,
@@ -60,9 +70,9 @@ impl MarkdownDoc {
     fn with_text(path: Option<PathBuf>, text: String) -> Self {
         Self {
             id: DocId::next(),
-            path,
             content: text_editor::Content::with_text(&text),
-            preview: preview::parse(&text),
+            preview: parse_preview(path.as_deref(), &text),
+            path,
             saved: Some(text.clone()),
             text,
         }
@@ -89,10 +99,17 @@ impl MarkdownDoc {
     /// The file name for display, or [`UNTITLED`].
     #[must_use]
     pub fn display_name(&self) -> String {
-        self.path().map_or_else(
-            || UNTITLED.to_owned(),
-            |path| crate::document::Document::new(path).display_name(),
-        )
+        self.path()
+            .map_or_else(|| UNTITLED.to_owned(), document::display_name)
+    }
+
+    /// Whether this is a Markdown document, shown with a preview, rather
+    /// than plain text. A document without a path is Markdown; one with a
+    /// path is what its file extension says, so saving under another name
+    /// can change it.
+    #[must_use]
+    pub fn is_markdown(&self) -> bool {
+        is_markdown(self.path())
     }
 
     /// The file name to suggest in a Save As dialog.
@@ -117,7 +134,7 @@ impl MarkdownDoc {
         &self.text
     }
 
-    /// The parsed preview of the current text.
+    /// The parsed preview of the current text. Empty for plain text.
     #[must_use]
     pub fn preview(&self) -> &[markdown::Item] {
         self.preview.items()
@@ -157,24 +174,45 @@ impl MarkdownDoc {
         }
     }
 
-    /// Applies an editor action. Edits update the text and re-render the
-    /// preview immediately.
+    /// Applies an editor action. Edits update the text and, for Markdown,
+    /// re-render the preview immediately.
     pub fn perform(&mut self, action: text_editor::Action) {
         let is_edit = action.is_edit();
         self.content.perform(action);
 
         if is_edit {
             self.text = self.content.text();
-            self.preview = preview::parse(&self.text);
+            self.preview = parse_preview(self.path(), &self.text);
         }
     }
 
     /// Records that `text` was written to `path`.
     ///
     /// The document stays dirty if it was edited after `text` was captured.
+    /// Saving under a name of the other kind (`notes.md` as `notes.txt`)
+    /// turns the preview off or on.
     pub fn mark_saved(&mut self, path: PathBuf, text: String) {
+        let was_markdown = self.is_markdown();
         self.path = Some(path);
         self.saved = Some(text);
+        if self.is_markdown() != was_markdown {
+            self.preview = parse_preview(self.path(), &self.text);
+        }
+    }
+}
+
+/// Whether a document saved at `path` (`None`: never saved) is Markdown.
+fn is_markdown(path: Option<&Path>) -> bool {
+    path.is_none_or(|path| DocumentKind::from_extension(path) == Some(DocumentKind::Markdown))
+}
+
+/// The preview of `text` for a document at `path`: parsed Markdown, or
+/// nothing for plain text.
+fn parse_preview(path: Option<&Path>, text: &str) -> markdown::Content {
+    if is_markdown(path) {
+        preview::parse(text)
+    } else {
+        markdown::Content::new()
     }
 }
 
@@ -216,6 +254,66 @@ mod tests {
         assert_eq!(doc.suggested_file_name(), "todo.md");
         assert_eq!(doc.directory(), Some(Path::new("/notes")));
         assert_eq!(plain_text(doc.preview()), "Todo");
+    }
+
+    #[test]
+    fn untitled_and_markdown_files_are_markdown() {
+        assert!(MarkdownDoc::untitled().is_markdown());
+        for name in ["a.md", "A.MARKDOWN", "dir.txt/notes.mkd"] {
+            assert!(
+                MarkdownDoc::from_file(name.into(), String::new()).is_markdown(),
+                "{name}"
+            );
+        }
+        assert!(MarkdownDoc::restored(None, "x".into(), None).is_markdown());
+    }
+
+    #[test]
+    fn other_files_are_plain_text_without_a_preview() {
+        for name in [
+            "notes.txt",
+            "server.LOG",
+            "data.csv",
+            "LICENSE",
+            "x.unknown",
+        ] {
+            let mut doc = MarkdownDoc::from_file(name.into(), "# Not a heading\n".into());
+            assert!(!doc.is_markdown(), "{name}");
+            assert!(doc.preview().is_empty(), "{name}");
+            assert_eq!(doc.text(), "# Not a heading\n");
+            assert!(!doc.is_dirty());
+            assert_eq!(doc.suggested_file_name(), name);
+
+            // Edits change the text and the dirty state, never the preview.
+            type_text(&mut doc, "- item\n");
+            assert_eq!(doc.text(), "- item\n# Not a heading\n");
+            assert!(doc.is_dirty());
+            assert!(doc.preview().is_empty(), "{name}");
+        }
+
+        let restored = MarkdownDoc::restored(Some("a.txt".into()), "# x".into(), None);
+        assert!(!restored.is_markdown());
+        assert!(restored.preview().is_empty());
+    }
+
+    #[test]
+    fn saving_under_another_kind_of_name_switches_the_preview() {
+        let mut doc = MarkdownDoc::untitled();
+        type_text(&mut doc, "# Title");
+        assert_eq!(plain_text(doc.preview()), "Title");
+
+        doc.mark_saved("/tmp/notes.txt".into(), "# Title".into());
+        assert!(!doc.is_markdown());
+        assert!(doc.preview().is_empty());
+        assert!(!doc.is_dirty());
+
+        // The same kind of name: nothing to redo.
+        doc.mark_saved("/tmp/notes.log".into(), "# Title".into());
+        assert!(doc.preview().is_empty());
+
+        doc.mark_saved("/tmp/notes.md".into(), "# Title".into());
+        assert!(doc.is_markdown());
+        assert_eq!(plain_text(doc.preview()), "Title");
     }
 
     #[test]

@@ -1,15 +1,17 @@
 //! Rendering of the application state.
 //!
-//! Every screen has a toolbar (file commands, Close; for Markdown also Save, the
-//! document status and view-mode buttons; for PDF the page and zoom
-//! controls), then the bars that apply: the unsaved-changes prompt, the
-//! hot-exit bars (a restored file changed on disk; a document from the last
-//! session is parked), a notice and the error message. Then the body:
+//! Every screen has a toolbar (file commands, Close; for Markdown and plain
+//! text also Save and the document status, for Markdown the view-mode
+//! buttons too; for PDF the page and zoom controls), then the bars that
+//! apply: the unsaved-changes prompt, the hot-exit bars (a restored file
+//! changed on disk; a document from the last session is parked), a notice
+//! and the error message. Then the body:
 //!
 //! - no document: says so, with New and Open buttons, how to open a file and
 //!   the version of this build, which a click copies to the clipboard;
 //! - Markdown: editor and live preview, side by side with a draggable divider
 //!   (a `pane_grid`), or either one alone;
+//! - plain text: the editor alone, there is nothing to preview;
 //! - PDF: the page viewer ([`pdf_view`](crate::pdf_view)), or a loading or
 //!   error view;
 //! - unsupported files: a placeholder naming the document.
@@ -69,15 +71,19 @@ pub const PICK_FROM_SIDEBAR: &str = "Or pick a document in the sidebar.";
 pub const KEYS_HINT: &str = "F11 toggles fullscreen. Esc leaves fullscreen.";
 
 /// Shown under a file of an unsupported type.
-pub const UNSUPPORTED_HINT: &str = "Mahku Docs opens Markdown (.md) and PDF (.pdf) files.";
+pub const UNSUPPORTED_HINT: &str =
+    "Mahku Docs opens Markdown (.md), PDF (.pdf) and plain text files.";
 
 /// Shown in the toolbar while the document has unsaved changes.
 pub const MODIFIED: &str = "Modified";
 
-/// Shown in the empty editor.
+/// Shown in the empty editor of a Markdown document.
 pub const EDITOR_PLACEHOLDER: &str = "Type Markdown here.";
 
-/// The widget id of the Markdown editor.
+/// Shown in the empty editor of a plain text document.
+pub const TEXT_PLACEHOLDER: &str = "Type text here.";
+
+/// The widget id of the editor (Markdown and plain text).
 pub const EDITOR_ID: &str = "markdown-editor";
 
 /// Label of the prompt button that saves before continuing.
@@ -275,18 +281,21 @@ fn markdown_controls<'a>(app: &'a App, bar: Row<'a, Message>, compact: bool) -> 
         if doc.is_dirty() {
             bar = bar.push(text(MODIFIED).style(text::warning));
         }
-        bar = bar.push(gap(compact));
-        for mode in ViewMode::ALL {
-            let style = if mode == app.view_mode() {
-                button::primary
-            } else {
-                button::secondary
-            };
-            bar = bar.push(
-                button(mode.label())
-                    .style(style)
-                    .on_press(Message::SetViewMode(mode)),
-            );
+        // Plain text has one view, the editor: no view-mode buttons.
+        if doc.is_markdown() {
+            bar = bar.push(gap(compact));
+            for mode in ViewMode::ALL {
+                let style = if mode == app.view_mode() {
+                    button::primary
+                } else {
+                    button::secondary
+                };
+                bar = bar.push(
+                    button(mode.label())
+                        .style(style)
+                        .on_press(Message::SetViewMode(mode)),
+                );
+            }
         }
     }
     bar
@@ -397,7 +406,12 @@ pub(crate) fn centered(content: Column<'_, Message>) -> Element<'_, Message> {
         .into()
 }
 
+/// The body for the document in the editor: the panes the view mode asks
+/// for, or just the editor for plain text, whatever the view mode.
 fn markdown_body<'a>(app: &'a App, doc: &'a MarkdownDoc) -> Element<'a, Message> {
+    if !doc.is_markdown() {
+        return editor(doc);
+    }
     match app.view_mode() {
         ViewMode::Split => pane_grid(app.panes(), |_pane, kind, _maximized| {
             pane_grid::Content::new(match kind {
@@ -413,10 +427,19 @@ fn markdown_body<'a>(app: &'a App, doc: &'a MarkdownDoc) -> Element<'a, Message>
     }
 }
 
+/// What the empty editor of `doc` shows.
+fn editor_placeholder(doc: &MarkdownDoc) -> &'static str {
+    if doc.is_markdown() {
+        EDITOR_PLACEHOLDER
+    } else {
+        TEXT_PLACEHOLDER
+    }
+}
+
 fn editor(doc: &MarkdownDoc) -> Element<'_, Message> {
     text_editor(doc.content())
         .id(EDITOR_ID)
-        .placeholder(EDITOR_PLACEHOLDER)
+        .placeholder(editor_placeholder(doc))
         .on_action(Message::Edit)
         .key_binding(shortcuts::editor_binding)
         .font(Font::MONOSPACE)
@@ -922,6 +945,86 @@ mod tests {
         let mut ui = simulator(app.view());
         assert!(ui.find(selector::id(EDITOR_ID)).is_err());
         assert!(ui.find("Preview").is_ok());
+    }
+
+    /// An app with `contents` loaded from `name` in a fresh temp dir.
+    fn file_app(name: &str, contents: &str) -> (App, tempfile::TempDir) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(name);
+        fs::write(&path, contents).unwrap();
+        let app = app_with(&Options {
+            fullscreen: false,
+            file: Some(path),
+        })
+        .0;
+        (app, dir)
+    }
+
+    #[test]
+    fn plain_text_shows_the_editor_without_a_preview() {
+        for name in ["notes.txt", "SERVER.LOG", "LICENSE"] {
+            let (mut app, _dir) = file_app(name, "# Not a heading\n");
+            // Whatever the view mode, there is the editor and nothing else.
+            for mode in ViewMode::ALL {
+                let _ = send(&mut app, Message::SetViewMode(mode));
+                let mut ui = simulator(app.view());
+                assert!(ui.find(selector::id(EDITOR_ID)).is_ok(), "{name} {mode:?}");
+                for expected in [name, "Save", "Save As", CLOSE] {
+                    assert!(ui.find(expected).is_ok(), "{name}: missing {expected:?}");
+                }
+                // No view-mode buttons, no rendered heading, no placeholder.
+                for absent in [
+                    "Split",
+                    "Editor",
+                    "Preview",
+                    "Not a heading",
+                    MODIFIED,
+                    UNSUPPORTED_HINT,
+                    NO_DOCUMENT,
+                ] {
+                    assert!(ui.find(absent).is_err(), "{name}: unexpected {absent:?}");
+                }
+            }
+            assert_eq!(click(&app, "Save"), vec![Message::Save]);
+            assert_eq!(click(&app, "Save As"), vec![Message::SaveAs]);
+            assert_eq!(click(&app, CLOSE), vec![Message::CloseDocument]);
+        }
+    }
+
+    #[test]
+    fn typing_in_a_plain_text_document_marks_it_modified() {
+        let (mut app, _dir) = file_app("notes.txt", "");
+        let messages: Vec<Message> = {
+            let mut ui = simulator(app.view());
+            let _ = ui.click(selector::id(EDITOR_ID)).expect("editor");
+            let _ = ui.typewrite("# Hi there");
+            ui.into_messages().collect()
+        };
+        for message in messages {
+            let _ = send(&mut app, message);
+        }
+
+        let doc = app.markdown().unwrap();
+        assert_eq!(doc.text(), "# Hi there");
+        assert!(doc.preview().is_empty());
+        let mut ui = simulator(app.view());
+        assert!(ui.find(MODIFIED).is_ok(), "dirty indicator after typing");
+        assert!(ui.find("Hi there").is_err(), "nothing is rendered");
+    }
+
+    #[test]
+    fn the_empty_editor_says_what_to_type() {
+        let (markdown, _dir) = markdown_app("");
+        assert_eq!(
+            editor_placeholder(markdown.markdown().unwrap()),
+            EDITOR_PLACEHOLDER
+        );
+        let (text, _dir) = file_app("notes.txt", "");
+        assert_eq!(
+            editor_placeholder(text.markdown().unwrap()),
+            TEXT_PLACEHOLDER
+        );
+        assert_ne!(EDITOR_PLACEHOLDER, TEXT_PLACEHOLDER);
     }
 
     #[test]

@@ -19,6 +19,13 @@ First version. Nothing has been published yet.
 - New, Open (native file dialog, XDG portal on Linux), Save and Save As. Files are saved
   byte for byte (line endings, BOM, final newline kept). An unsaved-changes prompt guards
   New, Open and Close.
+- Plain text files in any format open in the editor, without a preview: `.txt`, `.log`,
+  `.csv`, `.json`, `.yaml`, `.toml`, `.xml`, `.ini`, `.conf`, source code and files
+  without an extension (`LICENSE`, `Makefile`). A file that is not Markdown or PDF is
+  plain text when its first 8 KiB are valid UTF-8 with no NUL byte, so binary files
+  (`.png`, `.zip`) stay unsupported and no file is read whole to classify it. Editing,
+  saving, the unsaved-changes prompt and hot exit work as for Markdown. The Open dialog
+  has a "Plain text" filter and the sidebar tags these files `TXT`.
 - Read-only PDF viewer rendered with PDFium, loaded at runtime: continuous scrolling,
   page navigation (Page Up/Down, Home/End, arrow keys), zoom from 25% to 500% and fit
   width, background rendering at the screen's scale factor with a bounded page cache.
@@ -34,8 +41,8 @@ First version. Nothing has been published yet.
   restores it. Handles files changed on disk, a second running instance, and damaged
   state.
 - Folder sidebar: open a folder (Ctrl+Shift+O, the Open Folder buttons, or
-  `mahku <folder>`) and browse its subfolders and Markdown and PDF files in a tree left
-  of the document. Opening a document from it asks about unsaved changes first. The
+  `mahku <folder>`) and browse its subfolders and Markdown, PDF and text files in a tree
+  left of the document. Opening a document from it asks about unsaved changes first. The
   sidebar collapses (Ctrl+B, the Sidebar button) and resizes by dragging its edge. Files
   created, renamed or deleted outside the app appear within about a second (watched with
   `notify`; F5 or Refresh reads it again). Folders are read lazily in the background;

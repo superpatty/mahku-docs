@@ -50,6 +50,16 @@
 //! a failed final write turn hot exit off for this window: closing asks to
 //! save as before, and a note says so.
 //!
+//! # Plain text
+//!
+//! A plain text file (see [`document`](crate::document) for what counts)
+//! opens in the same editor as Markdown, as a [`Screen::Markdown`] whose
+//! document is not Markdown: no preview and no view modes, everything else
+//! as described here for Markdown (saving, the unsaved-changes prompt, hot
+//! exit). A file whose extension does not say what it is has its first bytes
+//! read to find out; that happens in a task, and [`Message::Classified`]
+//! brings the answer back.
+//!
 //! # PDFs
 //!
 //! Opening a PDF shows its screen right away in a loading state while the
@@ -100,9 +110,11 @@ pub enum Message {
     New,
     /// Pick a file to open (Ctrl+O).
     Open,
-    /// Save the Markdown document; asks for a path if it has none (Ctrl+S).
+    /// Save the Markdown or plain text document; asks for a path if it has
+    /// none (Ctrl+S).
     Save,
-    /// Save the Markdown document under a new path (Ctrl+Shift+S).
+    /// Save the Markdown or plain text document under a new path
+    /// (Ctrl+Shift+S).
     SaveAs,
     /// Close the open document and show the empty screen (Ctrl+W). Not the
     /// same as closing the window.
@@ -118,7 +130,10 @@ pub enum Message {
 
     /// The open dialog finished; `None` if cancelled.
     OpenPathPicked(Option<PathBuf>),
-    /// A Markdown file finished loading.
+    /// A file to open was classified by its content (its extension did not
+    /// say what it is).
+    Classified(Document),
+    /// A Markdown or plain text file finished loading.
     Loaded(PathBuf, Result<String, FileError>),
     /// The save dialog for a document finished; `None` if cancelled.
     SavePathPicked(DocId, Option<PathBuf>),
@@ -396,7 +411,8 @@ pub enum Screen {
     /// No document: says so and offers New and Open.
     #[default]
     Empty,
-    /// A Markdown document in the editor.
+    /// A Markdown or plain text document in the editor
+    /// ([`MarkdownDoc::is_markdown`] tells which).
     Markdown(Box<MarkdownDoc>),
     /// A PDF in the read-only viewer.
     Pdf(Box<PdfDoc>),
@@ -424,8 +440,8 @@ struct HotExit {
     /// A document from the last session that is not the open one.
     parked: Option<StoredDoc>,
     conflict: Option<DiskConflict>,
-    /// The Markdown file from the command line, opened once the session is
-    /// known (its stored edits may need restoring).
+    /// The Markdown or plain text file from the command line, opened once
+    /// the session is known (its stored edits may need restoring).
     deferred: Option<PathBuf>,
     /// The window was closed; exit once the session is written.
     quitting: bool,
@@ -640,14 +656,16 @@ impl App {
             return (app, Task::batch([folder, task]));
         };
 
-        // A Markdown file waits for the session: its stored edits may need
-        // restoring. Anything else opens right away.
-        let open = match file {
-            Some(path) if DocumentKind::from_path(&path) == DocumentKind::Markdown => {
-                app.hot_exit.deferred = Some(path);
+        // A Markdown or plain text file waits for the session: its stored
+        // edits may need restoring. Anything else opens right away. Telling
+        // which it is may take a look at the start of the file; this runs
+        // once, before the window shows.
+        let open = match file.map(Document::new) {
+            Some(document) if document.kind().is_text() => {
+                app.hot_exit.deferred = Some(document.path().to_owned());
                 Task::none()
             }
-            Some(path) => app.open_path(path),
+            Some(document) => app.open_document(document),
             None => Task::none(),
         };
         let file = app.hot_exit.deferred.clone();
@@ -718,7 +736,7 @@ impl App {
         &self.screen
     }
 
-    /// The open Markdown document, if any.
+    /// The document open in the editor, if any: Markdown or plain text.
     #[must_use]
     pub fn markdown(&self) -> Option<&MarkdownDoc> {
         match &self.screen {
@@ -871,6 +889,7 @@ impl App {
             Message::SaveAs => self.save(true),
 
             Message::OpenPathPicked(Some(path)) => self.open_path(path),
+            Message::Classified(document) => self.open_document(document),
             Message::Loaded(path, result) => self.loaded(path, result),
             Message::SavePathPicked(doc, Some(path)) => self.write(doc, path),
             Message::SavePathPicked(_, None) => {
@@ -1412,8 +1431,8 @@ impl App {
         }
     }
 
-    /// A Markdown file finished loading: show it, or keep the current
-    /// document and report the error.
+    /// A Markdown or plain text file finished loading: show it, or keep the
+    /// current document and report the error.
     fn loaded(&mut self, path: PathBuf, result: Result<String, FileError>) -> Task<Message> {
         match result {
             Ok(text) => {
@@ -1670,13 +1689,25 @@ impl App {
         }
     }
 
-    /// Opens `path`: Markdown is loaded into the editor (the current
-    /// document stays if that fails); a PDF replaces the screen right away
-    /// and opens in the background; other files show a placeholder.
+    /// Opens `path` as what its extension says it is. If the extension does
+    /// not say, the file's content decides: a task looks at its first bytes
+    /// and the document opens when [`Message::Classified`] arrives.
     fn open_path(&mut self, path: PathBuf) -> Task<Message> {
-        let document = Document::new(path);
+        match DocumentKind::from_extension(&path) {
+            Some(kind) => self.open_document(Document::with_kind(path, kind)),
+            None => Task::perform(async move { Document::new(path) }, Message::Classified),
+        }
+    }
+
+    /// Opens `document`: Markdown and plain text are loaded into the editor
+    /// (the current document stays if that fails); a PDF replaces the screen
+    /// right away and opens in the background; other files show a
+    /// placeholder.
+    fn open_document(&mut self, document: Document) -> Task<Message> {
         match document.kind() {
-            DocumentKind::Markdown => file_io::load(document.path().to_owned(), Message::Loaded),
+            DocumentKind::Markdown | DocumentKind::PlainText => {
+                file_io::load(document.path().to_owned(), Message::Loaded)
+            }
             DocumentKind::Pdf => {
                 let pdf = PdfDoc::loading(document.path().to_owned());
                 let id = pdf.id();
@@ -1699,7 +1730,7 @@ impl App {
         }
     }
 
-    /// Saves the open Markdown document, asking for a path when it has none
+    /// Saves the document in the editor, asking for a path when it has none
     /// or when `choose_path` is set.
     fn save(&mut self, choose_path: bool) -> Task<Message> {
         let Screen::Markdown(doc) = &self.screen else {
@@ -1807,6 +1838,9 @@ impl App {
 
 #[cfg(test)]
 mod sidebar_tests;
+
+#[cfg(test)]
+mod plain_text_tests;
 
 #[cfg(test)]
 #[allow(
@@ -1961,14 +1995,8 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_files_show_the_placeholder_without_reading() {
-        let (app, task) = App::with_services(
-            &options(false, Some(Path::new("photo.png"))),
-            Arc::new(crate::test_support::FakePlatform::default()),
-            Arc::new(FakeEngine::default()),
-            None,
-        );
-        assert_eq!(task.units(), 0, "no file I/O");
+    fn unsupported_files_show_the_placeholder() {
+        let (app, _) = app_with(&options(false, Some(Path::new("photo.png"))));
         let Screen::Other(document) = app.screen() else {
             panic!("placeholder expected");
         };
