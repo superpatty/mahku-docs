@@ -36,7 +36,9 @@ else lives in the library so it can be tested without a display.
 | `src/app/sidebar_tests.rs` | Tests of the folder sidebar's part of `App` (opening, browsing, watching, remembering) |
 | `src/app/plain_text_tests.rs` | Tests of plain text documents in `App` (what opens as plain text, editing, saving, hot exit) |
 | `src/app/unsupported_tests.rs` | Tests of files the app cannot open, through the real view: the sidebar's mark, the double click, the dialog and handing the file to the default application |
+| `src/app/about_tests.rs` | Tests of the About page, through the real view: the link on the empty screen, what the page says (checked against the README and `Cargo.toml`), its links, the ways back, and that it is not kept by hot exit |
 | `src/view.rs` | Rendering: toolbar, prompts, empty screen, editor/preview split, placeholders, where the sidebar goes, the "open with the default application?" dialog |
+| `src/about.rs` | The About page: its text, its links (license, source repository and website come from `Cargo.toml`) and its rendering |
 | `src/sidebar.rs` | Rendering of the folder sidebar: header, tree rows (documents, and files the app cannot open with their mark, tooltip and double click), notes, the resize handle and its drag events |
 | `src/folder.rs` | The open folder's tree: lazy directory reads (`read_dir`), what each file is listed as, sorting, hidden names, symlink loops, expanded folders, stale-read checks |
 | `src/watcher.rs` | Watching the folder: `WatchBackend` trait (real impl: `notify`), the debounce, the stream behind the watch subscription |
@@ -151,9 +153,10 @@ values to the crate (`MAHKU_STAMP_COMMIT`, `MAHKU_STAMP_DATE` as Unix seconds,
   and of the folder sidebar to `dir/sidebar-markdown-tiny-skia.png`,
   `dir/sidebar-collapsed-tiny-skia.png` and `dir/sidebar-narrow-tiny-skia.png` (480
   pixels wide), of the PDF zoom field being edited to
-  `dir/zoom-field-tiny-skia.png`, and of the dialog that asks whether to open a file
-  with the default application to `dir/open-externally-tiny-skia.png`, for a visual
-  check. `sidebar-markdown`, `markdown` and `pdf` are the
+  `dir/zoom-field-tiny-skia.png`, of the dialog that asks whether to open a file
+  with the default application to `dir/open-externally-tiny-skia.png`, and of the About
+  page to `dir/about-tiny-skia.png` and `dir/about-smallest-tiny-skia.png` (the smallest
+  window), for a visual check. `sidebar-markdown`, `markdown` and `pdf` are the
   README screenshots in `docs/screenshots/` (`sidebar.png`, `markdown.png`, `pdf.png`).
 
 ## Packaging files

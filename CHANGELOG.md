@@ -56,6 +56,13 @@ First version. Nothing has been published yet.
   default application, and Cancel, Esc or a click outside the dialog closes it with no
   other effect. A single click on such a file does nothing, and documents open on a
   click as before.
+- About page: an "About Mahku Docs" link on the empty screen opens a page that says what
+  the project is, that it is open source under MIT OR Apache-2.0, and where the source
+  code, the bug report form and the website are, with the version of the build (a click
+  copies it). Its links open in the system browser. Back, Esc or Close (Ctrl+W) returns
+  to the empty screen; documents open from the page as from the empty screen, and the
+  page is not restored at the next start. `Cargo.toml` now has `repository` and
+  `homepage`, which the page shows.
 - Fullscreen and windowed modes (F11, Esc, `--fullscreen`). In narrow windows the
   toolbar wraps, and the unsaved-changes prompt and error bar wrap their text instead of
   pushing their buttons out of the window.

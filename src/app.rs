@@ -71,6 +71,18 @@
 //! that could not be opened. No (the Cancel button, Esc, a click outside the
 //! dialog) closes the dialog and changes nothing else.
 //!
+//! # The About page
+//!
+//! The empty screen links to it ([`Message::ShowAbout`]): [`Screen::About`]
+//! says what the project is, under which license, where its source is and
+//! how to report a bug ([`about`](crate::about)). Its links open in the
+//! browser like the links of the preview, with [`Message::LinkClicked`]. It
+//! is the empty screen with another body: no document is open, so the
+//! session holds nothing for it and the next start shows the empty screen,
+//! and New, Open, a click in the sidebar, a dropped file or restoring a
+//! parked document replace it as they replace the empty screen. Back, Esc
+//! and Close (Ctrl+W) return to the empty screen ([`Message::CloseAbout`]).
+//!
 //! # PDFs
 //!
 //! Opening a PDF shows its screen right away in a loading state while the
@@ -104,7 +116,7 @@ use crate::platform::{Platform, System};
 use crate::session::{self, Baseline, Conflict, Restorable, Startup, Store, StoredDoc, Writer};
 use crate::watcher::{self, Backend, NotifyBackend, WatchBackend, WatchEvent, WatchSpec};
 use crate::workspace::{self, SidebarLoad, SidebarState};
-use crate::{preview, shortcuts, sidebar, view, window_mode};
+use crate::{about, preview, shortcuts, sidebar, view, window_mode};
 
 /// Everything that can happen in the application.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,7 +124,8 @@ pub enum Message {
     /// Switch between windowed and fullscreen (F11).
     ToggleFullscreen,
     /// Leave fullscreen if the window is fullscreen (Esc); while the
-    /// unsaved-changes prompt is showing, cancel it instead.
+    /// unsaved-changes prompt is showing, cancel it instead, and on the
+    /// About page go back to the empty screen instead.
     ExitFullscreen,
     /// The window mode was changed to the given mode.
     WindowModeChanged(Mode),
@@ -127,8 +140,8 @@ pub enum Message {
     /// Save the Markdown or plain text document under a new path
     /// (Ctrl+Shift+S).
     SaveAs,
-    /// Close the open document and show the empty screen (Ctrl+W). Not the
-    /// same as closing the window.
+    /// Close the open document, or the About page, and show the empty
+    /// screen (Ctrl+W). Not the same as closing the window.
     CloseDocument,
     /// The user closed the window.
     CloseRequested,
@@ -169,7 +182,7 @@ pub enum Message {
     /// Switch to the next view mode (Ctrl+E).
     CycleViewMode,
 
-    /// The user clicked a link in the preview.
+    /// The user clicked a link in the preview or on the About page.
     LinkClicked(markdown::Uri),
     /// The system finished opening a link target, or a file handed to its
     /// default application.
@@ -259,12 +272,16 @@ pub enum Message {
     DiscardParked,
     /// Hide the notice.
     DismissNotice,
-    /// The version line on the empty screen was clicked: copy it to the
-    /// clipboard and confirm on screen.
+    /// The version line (on the empty screen and the About page) was
+    /// clicked: copy it to the clipboard and confirm on screen.
     CopyVersion,
     /// The confirmation of this copy (they are numbered) has been showing
     /// for [`COPIED_FOR`].
     VersionCopyExpired(u64),
+    /// The link on the empty screen was clicked: show the About page.
+    ShowAbout,
+    /// Leave the About page for the empty screen (its Back button).
+    CloseAbout,
 
     /// Pick a folder to show in the sidebar (Ctrl+Shift+O).
     OpenFolder,
@@ -440,6 +457,18 @@ pub enum Screen {
     Pdf(Box<PdfDoc>),
     /// A file of an unsupported type (a placeholder names it).
     Other(Document),
+    /// The About page: no document either, but what the project is, its
+    /// license, where its source is and how to report a bug.
+    About,
+}
+
+impl Screen {
+    /// Whether a document is open: neither the empty screen nor the About
+    /// page.
+    #[must_use]
+    pub fn has_document(&self) -> bool {
+        !matches!(self, Self::Empty | Self::About)
+    }
 }
 
 /// A restored document whose file changed on disk since its unsaved edits
@@ -548,7 +577,7 @@ pub struct App {
     engine: Arc<dyn PdfEngine>,
     hot_exit: HotExit,
     notice: Option<String>,
-    /// The number of the version copy being confirmed on the empty screen.
+    /// The number of the version copy being confirmed in the version line.
     version_copied: Option<u64>,
     /// How many times the version was copied; numbers the confirmations.
     version_copies: u64,
@@ -577,7 +606,7 @@ impl fmt::Debug for App {
     }
 }
 
-/// How long the empty screen confirms that the version was copied.
+/// How long the version line confirms that the version was copied.
 pub const COPIED_FOR: Duration = Duration::from_secs(2);
 
 /// Yields `copy` once, [`COPIED_FOR`] from now. A subscription keyed by the
@@ -749,7 +778,7 @@ impl App {
     #[must_use]
     pub fn document_path(&self) -> Option<&Path> {
         match &self.screen {
-            Screen::Empty => None,
+            Screen::Empty | Screen::About => None,
             Screen::Markdown(doc) => doc.path(),
             Screen::Pdf(doc) => Some(doc.path()),
             Screen::Other(document) => Some(document.path()),
@@ -838,7 +867,7 @@ impl App {
         self.notice.as_deref()
     }
 
-    /// Whether the empty screen is confirming that the version was copied.
+    /// Whether the version line is confirming that the version was copied.
     #[must_use]
     pub fn version_copied(&self) -> bool {
         self.version_copied.is_some()
@@ -872,6 +901,7 @@ impl App {
     pub fn title(&self) -> String {
         match &self.screen {
             Screen::Empty => crate::APP_NAME.to_owned(),
+            Screen::About => about::TITLE.to_owned(),
             Screen::Markdown(doc) => {
                 let marker = if doc.is_dirty() { "*" } else { "" };
                 format!("{marker}{} - {}", doc.display_name(), crate::APP_NAME)
@@ -904,6 +934,8 @@ impl App {
             Message::ExitFullscreen => {
                 if self.pending.take().is_some() {
                     Task::none()
+                } else if matches!(self.screen, Screen::About) {
+                    self.close_about()
                 } else {
                     window_mode::exit_fullscreen()
                 }
@@ -981,18 +1013,10 @@ impl App {
                 Task::none()
             }
 
-            Message::CopyVersion => {
-                self.version_copies += 1;
-                self.version_copied = Some(self.version_copies);
-                iced::clipboard::write(crate::cli::version())
-            }
-            Message::VersionCopyExpired(copy) => {
-                // A later copy has its own confirmation and its own timer.
-                if self.version_copied == Some(copy) {
-                    self.version_copied = None;
-                }
-                Task::none()
-            }
+            message @ (Message::CopyVersion
+            | Message::VersionCopyExpired(_)
+            | Message::ShowAbout
+            | Message::CloseAbout) => self.update_about(&message),
 
             message if message.is_pdf() => self.update_pdf(message),
 
@@ -1007,6 +1031,34 @@ impl App {
             | Message::DismissNotice) => self.update_session(message),
 
             message => self.update_sidebar(message),
+        }
+    }
+
+    /// The part of [`App::update`] for the About page and the version line
+    /// it shares with the empty screen.
+    fn update_about(&mut self, message: &Message) -> Task<Message> {
+        match *message {
+            Message::CopyVersion => {
+                self.version_copies += 1;
+                self.version_copied = Some(self.version_copies);
+                iced::clipboard::write(crate::cli::version())
+            }
+            Message::VersionCopyExpired(copy) => {
+                // A later copy has its own confirmation and its own timer.
+                if self.version_copied == Some(copy) {
+                    self.version_copied = None;
+                }
+                Task::none()
+            }
+            Message::ShowAbout => {
+                // Only from the empty screen, where its link is: the page
+                // never takes the place of a document.
+                if matches!(self.screen, Screen::Empty) {
+                    self.screen = Screen::About;
+                }
+                Task::none()
+            }
+            _ => self.close_about(),
         }
     }
 
@@ -1339,7 +1391,7 @@ impl App {
         // Typed into a new document before the session loaded: replace nothing.
         let busy = self.is_dirty();
         let restore_now =
-            !busy && (for_file || (deferred.is_none() && matches!(self.screen, Screen::Empty)));
+            !busy && (for_file || (deferred.is_none() && !self.screen.has_document()));
         let document = match stored {
             Some(stored) if restore_now => self.restore(stored),
             parked => {
@@ -1452,13 +1504,24 @@ impl App {
     }
 
     /// Ctrl+W or the Close button: close the open document, asking first if
-    /// it has unsaved changes. Nothing to close on the empty screen.
+    /// it has unsaved changes, or leave the About page. Nothing to close on
+    /// the empty screen.
     fn close_document(&mut self) -> Task<Message> {
-        if matches!(self.screen, Screen::Empty) {
-            Task::none()
-        } else {
-            self.guard(PendingAction::Close)
+        match self.screen {
+            Screen::Empty => Task::none(),
+            Screen::About => self.close_about(),
+            _ => self.guard(PendingAction::Close),
         }
+    }
+
+    /// Back to the empty screen from the About page. Neither screen has a
+    /// document, so the session stays as it is and nothing is written; an
+    /// error (a link that could not be opened) stays until it is dismissed.
+    fn close_about(&mut self) -> Task<Message> {
+        if matches!(self.screen, Screen::About) {
+            self.screen = Screen::Empty;
+        }
+        Task::none()
     }
 
     /// The user closed the window: keep the document (hot exit) or ask. A
@@ -1511,7 +1574,8 @@ impl App {
         }
     }
 
-    /// Opens a link clicked in the preview with the system's default program.
+    /// Opens a link clicked in the preview or on the About page with the
+    /// system's default program.
     fn open_link(&self, link: &markdown::Uri) -> Task<Message> {
         let base = self.markdown().and_then(MarkdownDoc::directory);
         match preview::link_target(link, base) {
@@ -1871,9 +1935,9 @@ impl App {
 
     /// Listens for events from outside the widget tree (keyboard shortcuts
     /// and close requests), for time passing while session changes wait
-    /// to be written, for the end of the "copied" confirmation on the empty
-    /// screen, for changes in the open folder, and for the pointer while the
-    /// sidebar is being resized.
+    /// to be written, for the end of the "copied" confirmation in the
+    /// version line, for changes in the open folder, and for the pointer
+    /// while the sidebar is being resized.
     pub fn subscription(&self) -> Subscription<Message> {
         let mut subscriptions = vec![event::listen_with(self.event_handler())];
         if self.hot_exit.writable() && self.hot_exit.writer.wants_ticks() {
@@ -1911,6 +1975,9 @@ mod plain_text_tests;
 
 #[cfg(test)]
 mod unsupported_tests;
+
+#[cfg(test)]
+mod about_tests;
 
 #[cfg(test)]
 #[allow(

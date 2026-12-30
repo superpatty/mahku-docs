@@ -7,8 +7,11 @@
 //! changed on disk; a document from the last session is parked), a notice
 //! and the error message. Then the body:
 //!
-//! - no document: says so, with New and Open buttons, how to open a file and
-//!   the version of this build, which a click copies to the clipboard;
+//! - no document: says so, with New and Open buttons, how to open a file,
+//!   the version of this build, which a click copies to the clipboard, and
+//!   a link to the About page;
+//! - the About page ([`about`]): what the project is, its license, where
+//!   its source is and how to report a bug;
 //! - Markdown: editor and live preview, side by side with a draggable divider
 //!   (a `pane_grid`), or either one alone;
 //! - plain text: the editor alone, there is nothing to preview;
@@ -37,7 +40,7 @@ use crate::document::Document;
 use crate::markdown_doc::MarkdownDoc;
 use crate::session::{Conflict, StoredDoc};
 use crate::sidebar::{self, OPEN_FOLDER, SIDEBAR};
-use crate::{pdf_view, preview, shortcuts};
+use crate::{about, pdf_view, preview, shortcuts};
 
 /// The headline of the empty screen, shown when no document is open.
 pub const NO_DOCUMENT: &str = "No document is currently loaded";
@@ -65,7 +68,8 @@ pub const OPEN_HINT: &str = "Press Cmd+N for a new Markdown document, Cmd+O to o
 /// Example command shown under [`OPEN_HINT`].
 pub const OPEN_EXAMPLE: &str = "mahku path/to/notes.md";
 
-/// Tooltip of the version line on the empty screen: a click copies it.
+/// Tooltip of the version line (on the empty screen and the About page): a
+/// click copies it.
 pub const COPY_VERSION: &str = "Click to copy";
 
 /// Shown in place of the version for a moment after a click copied it.
@@ -173,6 +177,7 @@ pub fn view(app: &App) -> Element<'_, Message> {
         Screen::Markdown(doc) => markdown_body(app, doc),
         Screen::Pdf(doc) => pdf_view::body(doc),
         Screen::Other(document) => centered(placeholder(document)),
+        Screen::About => about::page(app.version_copied()),
     };
 
     let body = match app.folder() {
@@ -303,7 +308,8 @@ pub fn parked_text(parked: &StoredDoc) -> String {
 }
 
 fn toolbar(app: &App) -> Element<'_, Message> {
-    let has_document = !matches!(app.screen(), Screen::Empty);
+    // Close closes the document, or the About page.
+    let can_close = !matches!(app.screen(), Screen::Empty);
     let mut bar = Row::new().spacing(6).align_y(Center);
     if app.folder().is_some() {
         // Primary while the sidebar shows; the way back when collapsed.
@@ -322,7 +328,7 @@ fn toolbar(app: &App) -> Element<'_, Message> {
         .push(button(NEW).on_press(Message::New))
         .push(button(OPEN).on_press(Message::Open))
         .push(button(OPEN_FOLDER).on_press(Message::OpenFolder))
-        .push(button(CLOSE).on_press_maybe(has_document.then_some(Message::CloseDocument)));
+        .push(button(CLOSE).on_press_maybe(can_close.then_some(Message::CloseDocument)));
 
     // In a narrow window the toolbar wraps onto more lines instead of
     // pushing buttons out of sight; the gaps are then fixed, not flexible.
@@ -542,12 +548,12 @@ fn preview_pane(doc: &MarkdownDoc) -> Element<'_, Message> {
         .into()
 }
 
-/// The version line of the empty screen: which build this is, as
-/// `mahku --version` prints it. It reads as small secondary text, brighter
-/// under the pointer; a click copies it (the tooltip says so) and
-/// `copied` swaps it for a confirmation of the same height, without the
-/// tooltip: "Click to copy" beside "Copied to clipboard" reads wrong.
-fn version_line<'a>(copied: bool) -> Element<'a, Message> {
+/// The version line of the empty screen and the About page: which build
+/// this is, as `mahku --version` prints it. It reads as small secondary
+/// text, brighter under the pointer; a click copies it (the tooltip says
+/// so) and `copied` swaps it for a confirmation of the same height, without
+/// the tooltip: "Click to copy" beside "Copied to clipboard" reads wrong.
+pub(crate) fn version_line<'a>(copied: bool) -> Element<'a, Message> {
     if copied {
         return version_button(VERSION_COPIED).into();
     }
@@ -584,11 +590,31 @@ fn version_style(theme: &Theme, status: button::Status) -> button::Style {
     }
 }
 
+/// A link: text in the accent color, stronger under the pointer, with
+/// nothing drawn around it.
+pub(crate) fn link_style(theme: &Theme, status: button::Status) -> button::Style {
+    let palette = theme.extended_palette();
+    let text_color = match status {
+        button::Status::Hovered | button::Status::Pressed => palette.primary.strong.color,
+        button::Status::Active | button::Status::Disabled => palette.primary.base.color,
+    };
+    button::Style {
+        text_color,
+        ..button::Style::default()
+    }
+}
+
 fn empty_state<'a>(folder_open: bool, version_copied: bool) -> Column<'a, Message> {
     let mut content = column![
+        // The link to the About page is up here, not under the hints: in a
+        // small window the end of this column is cut off, the top is not.
         column![
             text(crate::APP_NAME).size(14).style(text::secondary),
             version_line(version_copied),
+            button(text(about::TITLE).size(12))
+                .padding(0)
+                .style(link_style)
+                .on_press(Message::ShowAbout),
         ]
         .spacing(2)
         .align_x(Center),
@@ -734,6 +760,60 @@ mod tests {
             let _ = ui.click(label).unwrap_or_else(|_| panic!("no {label:?}"));
             assert_eq!(ui.into_messages().collect::<Vec<_>>(), vec![message]);
         }
+    }
+
+    #[test]
+    fn the_empty_screen_links_to_the_about_page() {
+        let mut ui = simulator(empty_state(false, false));
+        let _ = ui.click(about::TITLE).expect("the link");
+        assert_eq!(
+            ui.into_messages().collect::<Vec<_>>(),
+            vec![Message::ShowAbout]
+        );
+    }
+
+    #[test]
+    fn the_about_page_has_the_toolbar_with_close() {
+        let mut app = app(None);
+        let _ = send(&mut app, Message::ShowAbout);
+        let mut ui = simulator(app.view());
+        for expected in [
+            about::TITLE,
+            about::BACK,
+            NEW,
+            OPEN,
+            CLOSE,
+            "Save",
+            "Save As",
+        ] {
+            assert!(ui.find(expected).is_ok(), "missing {expected:?}");
+        }
+        assert!(ui.find(NO_DOCUMENT).is_err());
+        drop(ui);
+        // Close leaves the page; there is nothing to save.
+        assert_eq!(click(&app, CLOSE), vec![Message::CloseDocument]);
+        assert_eq!(click(&app, about::BACK), vec![Message::CloseAbout]);
+        assert_eq!(click(&app, "Save"), vec![]);
+        assert_eq!(click(&app, "Save As"), vec![]);
+    }
+
+    #[test]
+    fn links_are_in_the_accent_color_and_stronger_under_the_pointer() {
+        let theme = Theme::Light;
+        let palette = theme.extended_palette();
+        let color = |status| link_style(&theme, status).text_color;
+        for status in [button::Status::Active, button::Status::Disabled] {
+            assert_eq!(color(status), palette.primary.base.color);
+        }
+        for status in [button::Status::Hovered, button::Status::Pressed] {
+            assert_eq!(color(status), palette.primary.strong.color);
+        }
+        assert_ne!(palette.primary.base.color, palette.primary.strong.color);
+        assert!(
+            link_style(&theme, button::Status::Hovered)
+                .background
+                .is_none()
+        );
     }
 
     #[test]
@@ -886,7 +966,7 @@ mod tests {
         for app in [markdown, app(Some("photo.png"))] {
             let mut ui = simulator(app.view());
             assert!(ui.find(NO_DOCUMENT).is_err());
-            // The version is only on the empty screen.
+            // The version is only on the empty screen and the About page.
             assert!(ui.find(crate::cli::version().as_str()).is_err());
             drop(ui);
             assert_eq!(click(&app, CLOSE), vec![Message::CloseDocument]);

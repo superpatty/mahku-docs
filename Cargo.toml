@@ -4,6 +4,9 @@ version = "0.1.0"
 edition = "2024"
 description = "A native desktop document viewer: Markdown with live preview, PDF read-only"
 license = "MIT OR Apache-2.0"
+# The About page (src/about.rs) shows `license`, `repository` and `homepage`.
+repository = "https://github.com/superpatty/mahku-docs"
+homepage = "https://mahkudocs.com"
 readme = "README.md"
 keywords = ["markdown", "pdf", "viewer", "iced", "desktop"]
 categories = ["gui", "text-editors"]

@@ -16,7 +16,8 @@ Runs on Linux, macOS and Windows. Developed and tested first on Ubuntu 26.04
 (Wayland/GNOME). The app makes no network requests of its own and collects nothing.
 
 Website: [mahkudocs.com](https://mahkudocs.com). Found a bug?
-[Report it there](https://mahkudocs.com/report-a-bug).
+[Report it there](https://mahkudocs.com/report-a-bug). Source code:
+[github.com/superpatty/mahku-docs](https://github.com/superpatty/mahku-docs).
 
 ![A folder in the sidebar, with a Markdown document open in the split view: editor in the middle, rendered preview on the right](docs/screenshots/sidebar.png)
 
@@ -105,6 +106,13 @@ Everywhere:
   next start.
 - Hot exit: closing the window never loses unsaved work and does not ask.
 - A folder sidebar (Ctrl+Shift+O): see [Folder sidebar](#folder-sidebar).
+- An About page: the "About Mahku Docs" link on the empty screen, under the version,
+  shows what the project is, its license, a link to the source code, how to report a bug
+  (a link to the bug report form), a link to the website and the version of the build. A
+  click on a link opens it in the system browser; if the browser cannot be started, the
+  error bar says why. Back, Esc or Close (Ctrl+W) returns to the empty screen. New, Open,
+  the sidebar and a dropped file work there as on the empty screen. The page is not
+  remembered: the next start shows the empty screen.
 - Windowed or fullscreen (F11). In a narrow window the toolbar wraps onto more lines
   instead of hiding buttons.
 - File errors (missing file, permission denied, invalid UTF-8) show in an error bar.
@@ -259,7 +267,8 @@ Installed: mahku 0.1.0 (c44b77f 2026-12-11)
   hot exit.
 - **Which build is installed.** `mahku --version` prints the version, the git commit it
   was built from and that commit's date (UTC). The empty screen shows the same line
-  under the app name; click it there to copy it to the clipboard, for a bug report.
+  under the app name, and so does the About page; click it there to copy it to the
+  clipboard, for a bug report.
   `-dirty` after the commit means the build had uncommitted changes
   to tracked files. A build from a source tarball, without git, shows just the version
   (`mahku 0.1.0`).
@@ -308,7 +317,7 @@ On macOS, use Cmd instead of Ctrl.
 | F5 | Read the folder in the sidebar again |
 | Ctrl+S | Save |
 | Ctrl+Shift+S | Save As |
-| Ctrl+W | Close the document (the window stays open) |
+| Ctrl+W | Close the document, or the About page (the window stays open) |
 | Ctrl+E | Cycle the view: split, editor only, preview only |
 | Page Down / Page Up | Next / previous PDF page |
 | Home / End | First / last PDF page |
@@ -317,7 +326,7 @@ On macOS, use Cmd instead of Ctrl.
 | Ctrl+- | Zoom the PDF out |
 | Ctrl+0 | Fit the PDF page width to the window |
 | F11 | Toggle fullscreen |
-| Esc | Leave fullscreen, or cancel the unsaved-changes prompt, the typed PDF zoom or the "open with the default application?" dialog |
+| Esc | Leave fullscreen, or cancel the unsaved-changes prompt, the typed PDF zoom or the "open with the default application?" dialog, or go back from the About page |
 | Enter, Tab or Shift+Tab | Apply the typed PDF zoom |
 
 The Ctrl shortcuts, F5 and F11 work while the editor has focus. Page Down/Up, Home/End,
@@ -333,6 +342,9 @@ with Ctrl, Alt or Super held does nothing. The Ctrl shortcuts still work.
 While the dialog asks whether to open a file with the default application, Esc answers
 no and F11 still toggles fullscreen; no other key does anything until the dialog is
 answered.
+
+On the About page, Esc goes back to the empty screen; in fullscreen, a second Esc then
+leaves fullscreen.
 
 Closing the window keeps unsaved work for the next start (see [Hot exit](#hot-exit)).
 Ctrl+W closes only the document, and asks first if it has unsaved changes.

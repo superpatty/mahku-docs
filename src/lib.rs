@@ -5,6 +5,7 @@
 //! binary is a thin launcher around [`cli::parse`] and [`application`];
 //! everything else lives here so it can be tested without a display.
 
+pub mod about;
 pub mod activation;
 pub mod app;
 pub mod cli;

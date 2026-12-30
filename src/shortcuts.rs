@@ -4,7 +4,8 @@
 //!   focus and consumed the key event.
 //! - Esc leaves fullscreen, but only when no widget handled it, so a focused
 //!   widget can use Esc for its own purposes first. When the unsaved-changes
-//!   prompt is showing, Esc cancels it instead (see `App::update`).
+//!   prompt is showing, Esc cancels it instead, and on the About page it
+//!   goes back to the empty screen instead (see `App::update`).
 //! - Ctrl (Cmd on macOS) + N / O / S / Shift+S / W / E: new, open, save,
 //!   save as, close the document, cycle the view mode. Ctrl + Shift+O / B:
 //!   open a folder, collapse or restore the sidebar. F5 refreshes the folder. Ctrl + `=` (or `+`) / `-` / `0`: zoom the PDF in,
