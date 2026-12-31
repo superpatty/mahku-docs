@@ -19,13 +19,25 @@
 # Re-running it upgrades an installation in place: it prints the version it
 # replaces and the version it installs (as `mahku --version` reports them).
 #
-# Uninstalling removes exactly those files. It does not touch the hot-exit
+# Before it builds or installs anything, it checks for everything it needs
+# and lists all that is missing at once, with the command that installs it on
+# Debian/Ubuntu, Fedora, Arch or openSUSE:
+#
+#   - to build: cargo and rustc 1.85 or newer (edition 2024), and a C
+#     compiler that can link a program (`cc`; Rust links with it);
+#   - to download PDFium, when vendor/pdfium/ does not have it yet: Linux
+#     x86_64, curl, tar, and sha256sum or shasum;
+#   - with --no-build: target/release/mahku and PDFium, already there;
+#   - always: the files it installs from the checkout (assets/linux/, docs).
+#
+# Uninstalling removes exactly the files listed first. It does not touch the hot-exit
 # state directory ($XDG_STATE_HOME/mahku-docs/, by default
 # ~/.local/state/mahku-docs/), which may hold unsaved work.
 #
-# Usage: scripts/install-linux.sh [--prefix DIR] [--no-build] [--uninstall]
+# Usage: scripts/install-linux.sh [--prefix DIR] [--no-build] [--check] [--uninstall]
 #   --prefix DIR   install under DIR instead of ~/.local
 #   --no-build     install the existing target/release/mahku as is
+#   --check        only check the prerequisites (for the same options), then exit
 #   --uninstall    remove an installation from PREFIX
 set -euo pipefail
 
@@ -36,6 +48,7 @@ die() {
 
 prefix="${HOME:?HOME is not set}/.local"
 build=true
+check_only=false
 uninstall=false
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -46,6 +59,7 @@ while [ $# -gt 0 ]; do
             ;;
         --prefix=*) prefix="${1#--prefix=}" ;;
         --no-build) build=false ;;
+        --check) check_only=true ;;
         --uninstall) uninstall=true ;;
         -h | --help)
             sed -n '2,/^set -euo/{/^set -euo/d;s/^# \{0,1\}//;p}' "$0"
@@ -57,6 +71,9 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(uname -s)" = Linux ] || die "this script installs on Linux only"
+if $check_only && $uninstall; then
+    die "--check checks an install; uninstalling needs nothing"
+fi
 [ -n "$prefix" ] || die "--prefix must not be empty"
 case "$prefix" in
     /*) ;;
@@ -76,6 +93,15 @@ icons_dir="$prefix/share/icons/hicolor"
 svg_icon="$icons_dir/scalable/apps/$app_id.svg"
 png_icon="$icons_dir/256x256/apps/$app_id.png"
 doc_dir="$prefix/share/doc/$app_id"
+
+# Files installed from the checkout, besides the binary and PDFium.
+asset_files=("assets/linux/$app_id.desktop" "assets/linux/$app_id.svg" "assets/linux/$app_id.png")
+doc_files=(README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md
+    docs/licenses/rust-crates.txt docs/licenses/syntax-definitions.md)
+
+# The oldest Rust that builds edition 2024 crates.
+min_rust_major=1
+min_rust_minor=85
 
 # Prints what the mahku binary $1 says its version is, or "unknown" if it
 # does not run (a broken or foreign file). `--version` exits before any
@@ -135,6 +161,142 @@ repo_root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$repo_root"
 pdfium_dir="${MAHKU_PDFIUM_DIR:-$repo_root/vendor/pdfium}"
 
+have() {
+    command -v "$1" >/dev/null 2>&1
+}
+
+# What is missing, one entry per line, and the packages (by generic name:
+# cc, curl, tar, coreutils) that provide it.
+missing=()
+packages=()
+need() {
+    missing+=("$1")
+    if [ $# -ge 2 ]; then
+        packages+=("$2")
+    fi
+}
+
+# Succeeds if `cc` compiles and links a C program: a compiler without the C
+# library's development files (crt1.o, libc.so) fails at Rust's link step.
+cc_links() {
+    local dir status=0
+    dir="$(mktemp -d)" || return 1
+    printf 'int main(void) { return 0; }\n' >"$dir/check.c"
+    cc "$dir/check.c" -o "$dir/check" >/dev/null 2>&1 || status=1
+    rm -rf "$dir"
+    return "$status"
+}
+
+check_rust() {
+    local version
+    if ! have cargo; then
+        if [ -x "$HOME/.cargo/bin/cargo" ]; then
+            need "cargo is in ~/.cargo/bin, which is not on PATH (run: . \"\$HOME/.cargo/env\")"
+        else
+            need "cargo and rustc, the Rust toolchain (install it with rustup: https://rustup.rs)"
+        fi
+        return
+    fi
+    if ! version="$(rustc --version 2>/dev/null)"; then
+        need "a working rustc: 'rustc --version' fails (with rustup: rustup default stable)"
+        return
+    fi
+    if [[ "$version" =~ ^rustc\ ([0-9]+)\.([0-9]+) ]]; then
+        local major="${BASH_REMATCH[1]}" minor="${BASH_REMATCH[2]}"
+        if [ "$major" -lt "$min_rust_major" ] ||
+            { [ "$major" -eq "$min_rust_major" ] && [ "$minor" -lt "$min_rust_minor" ]; }; then
+            need "Rust $min_rust_major.$min_rust_minor or newer, found $version (with rustup: rustup update stable)"
+        fi
+    fi
+}
+
+# Checks everything the install needs and stops, listing all of it, if
+# anything is missing. Nothing has been built or written yet.
+check_prerequisites() {
+    local tool file
+    for tool in install cp chmod mv rm mkdir mktemp; do
+        have "$tool" || need "$tool" coreutils
+    done
+
+    if $build; then
+        check_rust
+        if ! have cc; then
+            need "cc, a C compiler and linker (Rust links with it)" cc
+        elif ! cc_links; then
+            need "a C toolchain that links: cc is installed but cannot link a test program (are the C library's development files missing?)" cc
+        fi
+
+        # scripts/fetch-pdfium.sh runs on every build; it downloads only if
+        # the pinned release is not there yet.
+        case "$(uname -m)" in
+            x86_64 | amd64) ;;
+            *) need "Linux x86_64: PDFium is pinned for no other platform, and this is $(uname -m)" ;;
+        esac
+        if [ ! -f "$pdfium_dir/lib/libpdfium.so" ]; then
+            have curl || need "curl, to download PDFium" curl
+            have tar || need "tar, to unpack PDFium" tar
+            have sha256sum || have shasum || need "sha256sum or shasum, to verify PDFium" coreutils
+        fi
+    else
+        [ -x target/release/mahku ] ||
+            need "target/release/mahku (--no-build installs an existing build; run without it to build one)"
+        [ -f "$pdfium_dir/lib/libpdfium.so" ] ||
+            need "PDFium in $pdfium_dir (run scripts/fetch-pdfium.sh)"
+    fi
+    if [ -f "$pdfium_dir/lib/libpdfium.so" ]; then
+        [ -f "$pdfium_dir/LICENSE" ] && [ -d "$pdfium_dir/licenses" ] ||
+            need "PDFium's LICENSE and licenses/ in $pdfium_dir (run scripts/fetch-pdfium.sh --force)"
+    fi
+
+    for file in "${asset_files[@]}" "${doc_files[@]}"; do
+        [ -f "$file" ] || need "$file, from the checkout (is it complete?)"
+    done
+
+    if [ ${#missing[@]} -gt 0 ]; then
+        {
+            echo "install-linux: missing prerequisites, so nothing was built or installed:"
+            printf '  - %s\n' "${missing[@]}"
+            install_hint
+        } >&2
+        exit 1
+    fi
+}
+
+# Prints the command that installs the missing system packages, for the
+# distributions it knows (from /etc/os-release, read but not sourced).
+install_hint() {
+    [ ${#packages[@]} -gt 0 ] && [ -r /etc/os-release ] || return 0
+    local ids manager="" names=() package name
+    ids=" $(sed -n 's/^ID\(_LIKE\)\{0,1\}=//p' /etc/os-release | tr -d '"' | tr '\n' ' ') "
+    case "$ids" in
+        *" debian "* | *" ubuntu "*) manager="sudo apt install" ;;
+        *" fedora "* | *" rhel "* | *" centos "*) manager="sudo dnf install" ;;
+        *" arch "*) manager="sudo pacman -S --needed" ;;
+        *" suse "* | *" opensuse "*) manager="sudo zypper install" ;;
+        *) return 0 ;;
+    esac
+    for package in "${packages[@]}"; do
+        case "$package/$manager" in
+            cc/*apt*) name=build-essential ;;
+            cc/*pacman*) name=base-devel ;;
+            cc/*) name=gcc ;;
+            *) name="$package" ;;
+        esac
+        case " ${names[*]} " in
+            *" $name "*) ;;
+            *) names+=("$name") ;;
+        esac
+    done
+    echo "Install the system packages with:"
+    echo "  $manager ${names[*]}"
+}
+
+check_prerequisites
+if $check_only; then
+    echo "All prerequisites are there; scripts/install-linux.sh can run."
+    exit 0
+fi
+
 if $build; then
     scripts/fetch-pdfium.sh
     cargo build --release --locked
@@ -171,12 +333,11 @@ done <"assets/linux/$app_id.desktop" >"$desktop.tmp"
 chmod 644 "$desktop.tmp"
 mv "$desktop.tmp" "$desktop"
 
-install -Dm644 assets/linux/$app_id.svg "$svg_icon"
-install -Dm644 assets/linux/$app_id.png "$png_icon"
+install -Dm644 "assets/linux/$app_id.svg" "$svg_icon"
+install -Dm644 "assets/linux/$app_id.png" "$png_icon"
 
 rm -rf "$doc_dir"
-for file in README.md CHANGELOG.md LICENSE-MIT LICENSE-APACHE THIRD-PARTY-NOTICES.md \
-    docs/licenses/rust-crates.txt docs/licenses/syntax-definitions.md; do
+for file in "${doc_files[@]}"; do
     install -Dm644 "$file" "$doc_dir/$file"
 done
 

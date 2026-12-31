@@ -89,6 +89,9 @@ First version. Nothing has been published yet.
   two lines of text, on a rounded blue-violet square in the app's accent color. Drawn as
   shapes in `src/icon.rs`, no font; it stays legible down to 32 px.
 - `scripts/install-linux.sh`: per-user install without sudo (`--prefix`, `--uninstall`).
+  It checks its prerequisites first (Rust 1.85+, a linking C compiler, curl, tar and a
+  SHA-256 tool for PDFium, the checkout's files) and lists all that are missing, with
+  the distribution's install command, before building anything; `--check` only checks.
   An installed `mahku` finds PDFium in `<prefix>/lib/mahku-docs/`.
 - Identifiable builds: `mahku --version` prints the git commit and commit date the build
   came from, with `-dirty` for uncommitted changes to tracked files (e.g.

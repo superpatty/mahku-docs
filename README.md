@@ -179,6 +179,10 @@ script, which builds and installs in one step.
 
 `scripts/install-linux.sh` builds a release binary and installs it for the current user,
 without sudo. It needs what [From source](#from-source) needs, plus `curl` and `tar`.
+Before it builds anything, it checks for all of these (Rust 1.85 or newer, a C compiler
+that links, the download tools) and lists everything that is missing at once, with the
+command that installs the system packages on Debian/Ubuntu, Fedora, Arch and openSUSE.
+`scripts/install-linux.sh --check` runs only that check.
 
 ```sh
 git clone <repository-url> mahku-docs
