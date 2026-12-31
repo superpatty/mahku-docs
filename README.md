@@ -183,6 +183,9 @@ Before it builds anything, it checks for all of these (Rust 1.85 or newer, a C c
 that links, the download tools) and lists everything that is missing at once, with the
 command that installs the system packages on Debian/Ubuntu, Fedora, Arch and openSUSE.
 `scripts/install-linux.sh --check` runs only that check.
+Do not run it with `sudo`: it refuses to run as root, because under sudo it cannot find
+rustup's `cargo` and would install into `/root`. Only the system packages it reports as
+missing need `sudo`.
 
 ```sh
 git clone <repository-url> mahku-docs

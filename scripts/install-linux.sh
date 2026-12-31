@@ -30,6 +30,11 @@
 #   - with --no-build: target/release/mahku and PDFium, already there;
 #   - always: the files it installs from the checkout (assets/linux/, docs).
 #
+# It refuses to run as root (for example under sudo): sudo drops ~/.cargo/bin
+# from PATH and points HOME at /root, so the build would not find rustup's
+# cargo and the app would land in /root/.local. Only the system packages it
+# lists as missing need sudo, and it prints that command.
+#
 # Uninstalling removes exactly the files listed first. It does not touch the hot-exit
 # state directory ($XDG_STATE_HOME/mahku-docs/, by default
 # ~/.local/state/mahku-docs/), which may hold unsaved work.
@@ -71,6 +76,15 @@ while [ $# -gt 0 ]; do
 done
 
 [ "$(uname -s)" = Linux ] || die "this script installs on Linux only"
+if [ "$(id -u)" -eq 0 ]; then
+    if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+        die "do not run this with sudo: it installs for your own user, under ~/.local.
+  Under sudo it cannot find rustup's cargo and would install into /root instead.
+  Run it as $SUDO_USER: scripts/install-linux.sh"
+    fi
+    die "do not run this as root: it installs for the current user, under ~/.local.
+  Run it as the user who will use Mahku Docs."
+fi
 if $check_only && $uninstall; then
     die "--check checks an install; uninstalling needs nothing"
 fi
